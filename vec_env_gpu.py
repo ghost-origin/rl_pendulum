@@ -121,8 +121,9 @@ class VecInvertedPendulumGPU:
         m = idx.numel()
         if m == 0:
             return
-        invL = torch.empty(m, device=self.device).uniform_(self.invL_min, self.invL_max)
-        self.L[idx] = 1.0 / invL
+        # Geometric log-uniform rod length sampling: equal ~25% coverage across Rods 1~4
+        log_L = torch.empty(m, device=self.device).uniform_(-2.9957323, -2.1202635)
+        self.L[idx] = torch.exp(log_L)
         self.fc[idx] = torch.empty(m, device=self.device).uniform_(0.0, 0.45)
         self.act_gain[idx] = torch.empty(m, device=self.device).uniform_(0.90, 1.10)
         self.delay_steps[idx] = torch.randint(1, 3, (m,), device=self.device)
@@ -247,25 +248,25 @@ class VecInvertedPendulumGPU:
         flat_hist = self.get_flat_hist()
         true_param = self.get_true_param()
 
-        # Rock-solid LQR quadratic reward (Q<=120, zero clamp in operating basin,
-        # 1.6:1 theta-to-x dominance + 2.5x damping vs V1 -> crisp settling on Rod 1~4)
+        # V1-proven convex quadratic reward upgraded with positive alive floor,
+        # balanced 1.54:1 theta-to-x dominance, and stronger velocity damping for Rod 1
         x_err = s[:, 0] - self.x_ref
         xd = s[:, 1]
         th = s[:, 2]
         thd = s[:, 3]
         cost = (
-            12.0 * (th ** 2)
-            + 0.30 * (thd ** 2)
-            + 7.5 * (x_err ** 2)
-            + 0.40 * (xd ** 2)
-            + 0.003 * (a ** 2)
-            + 0.018 * (da ** 2)
+            10.0 * (th ** 2)
+            + 0.22 * (thd ** 2)
+            + 6.5 * (x_err ** 2)
+            + 0.28 * (xd ** 2)
+            + 0.004 * (a ** 2)
+            + 0.025 * (da ** 2)
         )
-        reward = 1.2 - torch.clamp(cost, 0.0, 1.1)
+        reward = 1.5 - torch.clamp(cost, 0.0, 1.4)
 
         failed = (torch.abs(th) > 0.45) | (torch.abs(s[:, 0]) > 0.22)
         truncated = self.step_count >= self.max_steps
         done = failed | truncated
-        reward = torch.where(failed, reward - 6.0, reward)
+        reward = torch.where(failed, reward - 8.0, reward)
 
         return actor_obs, flat_hist, true_param, reward, failed, done, torch.abs(phi)

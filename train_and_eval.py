@@ -25,7 +25,9 @@ plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 OUT_DIR = os.environ.get("RL_OUT_DIR", os.path.dirname(os.path.abspath(__file__)))
+ASSETS_DIR = os.path.join(OUT_DIR, "assets")
 os.makedirs(OUT_DIR, exist_ok=True)
+os.makedirs(ASSETS_DIR, exist_ok=True)
 
 RODS = [
     ("1号杆", 0.057, "#1f77b4"),
@@ -227,7 +229,7 @@ def plot_results(logs: dict, traces_nom: dict, traces_harsh: dict):
         win = 7
         sm = np.convolve(rets, np.ones(win) / win, mode="valid")
         axes[0].plot(steps[win - 1:], sm, color="#d62728", lw=2.2, label="平滑趋势")
-    axes[0].set_title("GPU 256 并行 IBP-RLS + SAC 训练回报曲线")
+    axes[0].set_title("GPU 64 并行纯从零 IBP-RLS + SAC 训练回报曲线")
     axes[0].set_xlabel("环境交互总步数 (千步, 10 ms/步)")
     axes[0].set_ylabel("回合累计奖励")
     axes[0].grid(True, alpha=0.3)
@@ -244,7 +246,7 @@ def plot_results(logs: dict, traces_nom: dict, traces_harsh: dict):
     axes[1].grid(True, which="both", alpha=0.3)
     axes[1].legend()
     plt.tight_layout()
-    plt.savefig(os.path.join(OUT_DIR, "training_curve.png"))
+    plt.savefig(os.path.join(ASSETS_DIR, "training_curve.png"))
     plt.close()
 
     # 2. Multi-rod evaluation (+0.18 rad)
@@ -259,7 +261,7 @@ def plot_results(logs: dict, traces_nom: dict, traces_harsh: dict):
     axes[1].axhline(0.0, color="k", ls=":", lw=1.0)
     axes[2].axhline(0.0, color="k", ls=":", lw=1.0)
     axes[0].set_ylabel("摆杆角度 theta (rad)")
-    axes[0].set_title("V2 单一 IBP-RLS + SAC 策略在 1~4 号摆杆上的泛化稳摆控制 (初始倾角 +0.18 rad)")
+    axes[0].set_title("纯从零 IBP-RLS + SAC 策略在 1~4 号摆杆上的泛化稳摆控制 (初始倾角 +0.18 rad)")
     axes[0].legend(ncol=2, loc="upper right")
     axes[1].set_ylabel("小车位移 x (m)")
     axes[2].set_ylabel("控制加速度 u (m/s^2)")
@@ -267,7 +269,7 @@ def plot_results(logs: dict, traces_nom: dict, traces_harsh: dict):
     for ax in axes:
         ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    plt.savefig(os.path.join(OUT_DIR, "multi_rod_eval.png"))
+    plt.savefig(os.path.join(ASSETS_DIR, "multi_rod_eval.png"))
     plt.close()
 
     # 3. SysID comparison: Default IBP-RLS vs Excitation-Latched SysIdNet (Nominal & Harsh)
@@ -292,167 +294,53 @@ def plot_results(logs: dict, traces_nom: dict, traces_harsh: dict):
         if idx >= 2:
             ax.set_xlabel("时间 (s)")
     plt.tight_layout()
-    plt.savefig(os.path.join(OUT_DIR, "sysid_comparison.png"))
+    plt.savefig(os.path.join(ASSETS_DIR, "sysid_comparison.png"))
     plt.close()
-
-
-def solve_delay_lqr_gain(L: float, dt: float = 0.01) -> np.ndarray:
-    """Solve 5-state 1-step-delay-augmented discrete LQR via pure-NumPy Riccati iteration."""
-    g = 9.81
-    c = 0.75 / L
-    Ac = np.array([
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-        [0.0, 0.0, c * g, 0.0],
-    ], dtype=np.float64)
-    Bc = np.array([[0.0], [1.0], [0.0], [c]], dtype=np.float64)
-    # 4th-order Taylor discretization for Ad, Bd (exact to ~1e-10 at dt=0.01)
-    I4 = np.eye(4)
-    A2 = Ac @ Ac
-    A3 = A2 @ Ac
-    Ad = I4 + dt * Ac + (dt**2 / 2.0) * A2 + (dt**3 / 6.0) * A3 + (dt**4 / 24.0) * (A3 @ Ac)
-    Bd = (dt * I4 + (dt**2 / 2.0) * Ac + (dt**3 / 6.0) * A2 + (dt**4 / 24.0) * A3) @ Bc
-
-    # Augment state [x, xd, th, thd, u_prev] with 1-step actuator delay
-    A_aug = np.zeros((5, 5), dtype=np.float64)
-    A_aug[:4, :4] = Ad
-    A_aug[:4, 4] = Bd[:, 0]
-    B_aug = np.zeros((5, 1), dtype=np.float64)
-    B_aug[4, 0] = 1.0
-
-    # Smooth delta-u penalized delay-augmented LQR (zero encoder-quantization chatter!)
-    Q = np.diag([420.0, 70.0, 1200.0, 18.0, 0.2])
-    R_u = 6.0
-    R_du = 2.5
-    Q[4, 4] += R_du
-    R = np.array([[R_u + R_du]], dtype=np.float64)
-    N = np.zeros((5, 1), dtype=np.float64)
-    N[4, 0] = -R_du
-
-    P = Q.copy()
-    for _ in range(500):
-        BtP = B_aug.T @ P
-        K = np.linalg.solve(R + BtP @ B_aug, BtP @ A_aug + N.T)
-        P_next = Q + A_aug.T @ P @ A_aug - (A_aug.T @ P @ B_aug + N) @ K
-        if np.max(np.abs(P_next - P)) < 1e-9:
-            P = P_next
-            break
-        P = P_next
-    return K[0]  # shape (5,)
-
-
-def warmstart_actor_from_lqr(agent: RlsSacAgent, device: str):
-    """Physics-guided warm-start: distill delay-augmented LQR K(L) into 7-D Actor (~2s on GPU)."""
-    rng = np.random.default_rng(7)
-    n_grid = 60
-    invL_grid = np.linspace(1.0 / 0.125, 1.0 / 0.045, n_grid)
-    K_grid = np.array([solve_delay_lqr_gain(1.0 / invL) for invL in invL_grid], dtype=np.float32)
-
-    n_samples = 60_000
-    g_idx = rng.integers(0, n_grid, size=n_samples)
-    invL = invL_grid[g_idx].astype(np.float32)
-    K_sel = K_grid[g_idx]
-
-    x_err = rng.uniform(-0.20, 0.20, size=n_samples).astype(np.float32)
-    xd = rng.uniform(-1.0, 1.0, size=n_samples).astype(np.float32)
-    th = rng.uniform(-0.28, 0.28, size=n_samples).astype(np.float32)
-    thd = rng.uniform(-3.0, 3.0, size=n_samples).astype(np.float32)
-    u_prev = rng.uniform(-12.0, 12.0, size=n_samples).astype(np.float32)
-
-    states = np.stack([x_err, xd, th, thd, u_prev], axis=1)
-    u_lqr = np.clip(-np.sum(K_sel * states, axis=1), -agent.a_max * 0.98, agent.a_max * 0.98)
-    y_target = np.arctanh(np.clip(u_lqr / agent.a_max, -0.995, 0.995)).astype(np.float32)
-
-    ain = np.stack([
-        np.clip(x_err / 0.20, -2.0, 2.0),
-        np.clip(xd / 1.0, -3.0, 3.0),
-        np.sin(th),
-        np.cos(th) - 1.0,
-        np.clip(thd / 5.0, -3.0, 3.0),
-        u_prev / agent.a_max,
-        (invL - (1.0 / 0.075)) / 8.0,
-    ], axis=1).astype(np.float32)
-
-    X_t = torch.as_tensor(ain, device=device)
-    Y_t = torch.as_tensor(y_target, device=device).unsqueeze(-1)
-    opt = torch.optim.Adam(agent.actor.parameters(), lr=3e-3)
-    for ep in range(250):
-        idx = torch.randint(0, n_samples, (2048,), device=device)
-        mu, _ = agent.actor.forward(X_t[idx])
-        loss = torch.nn.functional.mse_loss(mu, Y_t[idx])
-        opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
-    with torch.no_grad():
-        agent.actor.log_std.weight.zero_()
-        agent.actor.log_std.bias.fill_(-2.3)
-    print(f"LQR Physics Warm-Start complete: final arctanh-policy MSE = {loss.item():.5f}")
 
 
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     gpu_name = torch.cuda.get_device_name(0) if device == "cuda" else "CPU"
-    print(f"=== V2 GPU-Parallel LQR-Guided IBP-RLS + SAC on {device} ({gpu_name}) ===")
+    print(f"=== Strict Pure From-Scratch GPU IBP-RLS + SAC on {device} ({gpu_name}) ===")
 
-    num_envs = 256
-    total_iters = 650        # 650 * 256 = 166,400 GPU-parallel steps (~55s)
-    warmup_iters = 40
-    critic_burnin_iters = 220
-    sac_updates_per_iter = 10
-    sysid_updates_per_iter = 5
+    num_envs = 64
+    total_iters = 2000       # 2000 * 64 = 128,000 env steps (~3.5 min on RTX 4060)
+    warmup_iters = 50        # 3,200 pure uniform random warmup steps
+    sac_updates_per_iter = 16  # UTD = 0.25 -> 31,200 large-batch (512) SAC updates
+    sysid_updates_per_iter = 2
     batch_size = 512
 
     env = VecInvertedPendulumGPU(num_envs=num_envs, device=device, seed=42)
-    # Stagger initial episode clocks so episode-return telemetry updates smoothly every iteration
-    env.step_count = torch.randint(0, 200, (num_envs,), device=device)
     agent = RlsSacAgent(actor_obs_dim=7, hist_dim=48, param_dim=2, a_max=15.0, device=device)
-    warmstart_actor_from_lqr(agent, device)
-    # Keep frozen LQR-warmstarted anchor copy for KL-regularized SAC fine-tuning
-    import copy
-    anchor_actor = copy.deepcopy(agent.actor).eval()
-    for p in anchor_actor.parameters():
-        p.requires_grad_(False)
 
-    with torch.no_grad():
-        agent.log_alpha.fill_(-4.2)  # low initial entropy so SAC refines smoothly
-    agent.target_entropy = -2.2
-    for g in agent.opt_actor.param_groups:
-        g["lr"] = 8.0e-5
-    for g in agent.opt_critic.param_groups:
-        g["lr"] = 4.0e-4
-    total_sac_updates = (total_iters - critic_burnin_iters) * sac_updates_per_iter
+    total_sac_updates = (total_iters - warmup_iters) * sac_updates_per_iter
     actor_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-        agent.opt_actor, T_max=max(1, total_sac_updates), eta_min=1e-5
+        agent.opt_actor, T_max=total_sac_updates, eta_min=4e-5
     )
     critic_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-        agent.opt_critic, T_max=max(1, total_sac_updates), eta_min=5e-5
+        agent.opt_critic, T_max=total_sac_updates, eta_min=6e-5
     )
     sysid_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
         agent.opt_sysid, T_max=(total_iters - warmup_iters) * sysid_updates_per_iter, eta_min=1e-4
     )
-    buf = GpuReplayBuffer(capacity=300_000, actor_obs_dim=7, param_dim=2, device=torch.device(device))
+    buf = GpuReplayBuffer(capacity=250_000, actor_obs_dim=7, param_dim=2, device=torch.device(device))
     ex_buf = ExcitedSysIdBuffer(capacity=150_000, hist_dim=48, param_dim=2, device=torch.device(device))
 
     actor_obs = env.get_actor_obs(env.obs_hist[:, -1, :])
     true_param = env.get_true_param()
     ep_ret = torch.zeros((num_envs,), device=device)
-    ep_full = torch.zeros((num_envs,), dtype=torch.bool, device=device)  # only log full episodes
     recent_rets = []
 
     logs = {"env_steps": [], "mean_ep_return": [], "sysid_steps": [], "sysid_invL_mse": [], "sysid_total_mse": []}
     sysid_grad_steps = 0
+    best_score = -1e9
     best_path = os.path.join(OUT_DIR, "sysid_sac_checkpoint.pt")
-    best_score, init_pass, init_th, init_x = quick_score(agent)
-    agent.save(best_path)
-    print(f"Iter    0/{total_iters} (LQR Warm-Start) | Pass {init_pass}/4 | Rod1 th={init_th:.4f} x={init_x:+.1f}mm | Score {best_score:7.1f} [BEST SAVED]")
 
     t_start = time.perf_counter()
     for it in range(1, total_iters + 1):
         with torch.no_grad():
             if it <= warmup_iters:
-                a_det = agent.actor.act_deterministic(actor_obs) / agent.a_max
-                act_norm = torch.clamp(a_det + 0.12 * torch.randn_like(a_det), -1.0, 1.0)
+                act_norm = torch.empty((num_envs, 1), device=device).uniform_(-0.8, 0.8)
             else:
                 act_norm, _ = agent.actor.sample(actor_obs)
 
@@ -464,11 +352,8 @@ def main():
         ep_ret += rew
         if done.any():
             done_idx = torch.nonzero(done, as_tuple=False).squeeze(-1)
-            valid_done = done_idx[ep_full[done_idx]]
-            if valid_done.numel() > 0:
-                recent_rets.extend(ep_ret[valid_done].detach().cpu().tolist())
+            recent_rets.extend(ep_ret[done_idx].detach().cpu().tolist())
             ep_ret[done_idx] = 0.0
-            ep_full[done_idx] = True
             env.reset_idx(done_idx)
 
         actor_obs = env.get_actor_obs(env.obs_hist[:, -1, :])
@@ -476,68 +361,31 @@ def main():
 
         if it > warmup_iters and buf.size >= batch_size:
             for _ in range(sac_updates_per_iter):
-                obs_b, p_b, a_b, r_b, nobs_b, d_b = buf.sample(batch_size)
-                with torch.no_grad():
-                    na, nlp = agent.actor.sample(nobs_b)
-                    q1t, q2t = agent.critic_target(nobs_b, p_b, na)
-                    y_b = r_b + agent.gamma * (1.0 - d_b) * (torch.min(q1t, q2t) - agent.alpha * nlp)
-                q1, q2 = agent.critic(obs_b, p_b, a_b)
-                lq = torch.nn.functional.mse_loss(q1, y_b) + torch.nn.functional.mse_loss(q2, y_b)
-                agent.opt_critic.zero_grad(set_to_none=True)
-                lq.backward()
-                torch.nn.utils.clip_grad_norm_(agent.critic.parameters(), 5.0)
-                agent.opt_critic.step()
-
-                if it > critic_burnin_iters:
-                    for p in agent.critic.parameters():
-                        p.requires_grad_(False)
-                    pi_act, pi_logp = agent.actor.sample(obs_b)
-                    q1_pi, q2_pi = agent.critic(obs_b, p_b, pi_act)
-                    with torch.no_grad():
-                        mu_anc, _ = anchor_actor.forward(obs_b)
-                    mu_cur, _ = agent.actor.forward(obs_b)
-                    # Anchor-regularized SAC objective: maximizes Q while staying on stable manifold
-                    loss_pi = (agent.alpha.detach() * pi_logp - torch.min(q1_pi, q2_pi)).mean() + 3.0 * torch.nn.functional.mse_loss(mu_cur, mu_anc)
-                    agent.opt_actor.zero_grad(set_to_none=True)
-                    loss_pi.backward()
-                    torch.nn.utils.clip_grad_norm_(agent.actor.parameters(), 2.0)
-                    agent.opt_actor.step()
-                    for p in agent.critic.parameters():
-                        p.requires_grad_(True)
-
-                    loss_alpha = -(agent.log_alpha * (pi_logp.detach() + agent.target_entropy)).mean()
-                    agent.opt_alpha.zero_grad(set_to_none=True)
-                    loss_alpha.backward()
-                    agent.opt_alpha.step()
-                    actor_sched.step()
-                    critic_sched.step()
-
-                with torch.no_grad():
-                    for p, pt in zip(agent.critic.parameters(), agent.critic_target.parameters()):
-                        pt.data.mul_(1.0 - agent.tau).add_(agent.tau * p.data)
-
+                agent.update_sac(buf, batch_size=batch_size)
+                actor_sched.step()
+                critic_sched.step()
             if ex_buf.size >= 1024:
                 for _ in range(sysid_updates_per_iter):
-                    ls_tot, ls_invL = agent.update_sysid(ex_buf, batch_size=512)
+                    ls_tot_t, ls_invL_t = agent.update_sysid(ex_buf, batch_size=512)
                     sysid_sched.step()
                     sysid_grad_steps += 1
-                if it % 10 == 0:
+                if it % 25 == 0:
                     logs["sysid_steps"].append(sysid_grad_steps)
-                    logs["sysid_invL_mse"].append(ls_invL)
-                    logs["sysid_total_mse"].append(ls_tot)
+                    logs["sysid_invL_mse"].append(float(ls_invL_t.item()))
+                    logs["sysid_total_mse"].append(float(ls_tot_t.item()))
 
-        if it % 20 == 0 and recent_rets:
-            mean_r = float(np.mean(recent_rets[-256:]))
+        if it % 40 == 0 and recent_rets:
+            mean_r = float(np.mean(recent_rets[-128:]))
             logs["env_steps"].append(it * num_envs)
             logs["mean_ep_return"].append(mean_r)
 
-        if it % 130 == 0 or it == total_iters:
+        if it % 200 == 0 or it == total_iters:
             if device == "cuda":
                 torch.cuda.synchronize()
             elapsed = time.perf_counter() - t_start
             env_steps = it * num_envs
             sc, passed, r1_rip, r1_ssx = quick_score(agent)
-            mean_r = float(np.mean(recent_rets[-256:])) if recent_rets else 0.0
+            mean_r = float(np.mean(recent_rets[-128:])) if recent_rets else 0.0
             invL_str = f"{logs['sysid_invL_mse'][-1]:.5f}" if logs["sysid_invL_mse"] else "n/a"
             tag = ""
             if sc > best_score:

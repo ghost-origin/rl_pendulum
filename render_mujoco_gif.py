@@ -17,6 +17,8 @@ from sysid_analytical import IntegralRLSEstimator
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.environ.get("RL_OUT_DIR", SCRIPT_DIR)
+ASSETS_DIR = os.path.join(OUT_DIR, "assets")
+os.makedirs(ASSETS_DIR, exist_ok=True)
 
 
 def build_mjcf(rod_com_L: float) -> str:
@@ -184,23 +186,23 @@ def main():
     agent.actor.eval()
     agent.sysid.eval()
 
-    # 1. Rod 1 (shortest rod L=57mm) dedicated showcase GIF + preview PNG
+    # 1. Rod 1 (shortest rod L=57mm) dedicated showcase GIF
     f_rod1 = render_episode_frames(agent, "1号短杆 (L=57mm)", L_true=0.057, init_theta=0.18, duration_s=3.0, fps=25)
-    gif_rod1 = os.path.join(OUT_DIR, "rod1_mujoco_control.gif")
+    gif_rod1 = os.path.join(ASSETS_DIR, "rod1_mujoco_control.gif")
     imageio.mimsave(gif_rod1, f_rod1, fps=25, loop=0)
     print(f"Saved {gif_rod1} ({len(f_rod1)} frames, {os.path.getsize(gif_rod1)//1024} KB)")
 
     # 2. Rod 2 (L=65mm) primary showcase GIF + preview PNG
     f_rod2 = render_episode_frames(agent, "2号杆 (L=65mm)", L_true=0.065, init_theta=0.18, duration_s=3.0, fps=25)
-    gif_rod2 = os.path.join(OUT_DIR, "rod2_mujoco_control.gif")
+    gif_rod2 = os.path.join(ASSETS_DIR, "rod2_mujoco_control.gif")
     imageio.mimsave(gif_rod2, f_rod2, fps=25, loop=0)
-    Image.fromarray(f_rod2[6]).save(os.path.join(OUT_DIR, "mujoco_preview_rod2.png"))
+    Image.fromarray(f_rod2[6]).save(os.path.join(ASSETS_DIR, "mujoco_preview_rod2.png"))
     print(f"Saved {gif_rod2} ({len(f_rod2)} frames, {os.path.getsize(gif_rod2)//1024} KB)")
 
     # 3. Multi-rod generalization GIF: Rod 1 (57mm) -> Rod 2 (65mm) -> Rod 4 (110mm)
     f_rod4 = render_episode_frames(agent, "4号长杆 (L=110mm)", L_true=0.110, init_theta=-0.18, duration_s=2.6, fps=25)
     all_frames = f_rod1[:65] + f_rod2[:65] + f_rod4
-    gif_multi = os.path.join(OUT_DIR, "multi_rod_mujoco_demo.gif")
+    gif_multi = os.path.join(ASSETS_DIR, "multi_rod_mujoco_demo.gif")
     imageio.mimsave(gif_multi, all_frames, fps=25, loop=0)
     print(f"Saved {gif_multi} ({len(all_frames)} frames, {os.path.getsize(gif_multi)//1024} KB)")
 

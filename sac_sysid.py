@@ -173,19 +173,19 @@ class GaussianActor(nn.Module):
 
 
 class TwinCritic(nn.Module):
-    """Asymmetric twin critics using [actor_obs(7), true_params(2), action(1)]."""
+    """LayerNorm-stabilized asymmetric twin critics using [actor_obs(7), true_params(2), action(1)]."""
 
     def __init__(self, actor_obs_dim: int = 7, param_dim: int = 2):
         super().__init__()
         in_dim = actor_obs_dim + param_dim + 1
         self.q1 = nn.Sequential(
-            nn.Linear(in_dim, 160), nn.ReLU(),
-            nn.Linear(160, 160), nn.ReLU(),
+            nn.Linear(in_dim, 160), nn.LayerNorm(160), nn.ReLU(),
+            nn.Linear(160, 160), nn.LayerNorm(160), nn.ReLU(),
             nn.Linear(160, 1),
         )
         self.q2 = nn.Sequential(
-            nn.Linear(in_dim, 160), nn.ReLU(),
-            nn.Linear(160, 160), nn.ReLU(),
+            nn.Linear(in_dim, 160), nn.LayerNorm(160), nn.ReLU(),
+            nn.Linear(160, 160), nn.LayerNorm(160), nn.ReLU(),
             nn.Linear(160, 1),
         )
 
@@ -207,7 +207,7 @@ class RlsSacAgent:
         self.gamma = 0.99
         self.tau = 0.005
         self.a_max = a_max
-        self.target_entropy = -1.2
+        self.target_entropy = -1.0
 
         self.actor = GaussianActor(actor_obs_dim, a_max).to(self.device)
         self.critic = TwinCritic(actor_obs_dim, param_dim).to(self.device)
@@ -216,16 +216,20 @@ class RlsSacAgent:
         self.sysid = SysIdNet(hist_dim, param_dim).to(self.device)
 
         self.opt_actor = torch.optim.Adam(self.actor.parameters(), lr=3e-4)
-        self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=3e-4)
+        self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=5e-4)
         self.opt_sysid = torch.optim.AdamW(self.sysid.parameters(), lr=1.2e-3, weight_decay=1e-4)
         self.log_alpha = torch.tensor([-1.5], device=self.device, requires_grad=True)
         self.opt_alpha = torch.optim.Adam([self.log_alpha], lr=3e-4)
+
+        self._critic_params = list(self.critic.parameters())
+        self._target_params = list(self.critic_target.parameters())
 
     @property
     def alpha(self) -> torch.Tensor:
         return self.log_alpha.exp().clamp(1e-4, 1.0)
 
-    def update_sac(self, buf: GpuReplayBuffer, batch_size: int = 1024):
+    def update_sac(self, buf: GpuReplayBuffer, batch_size: int = 512):
+        """Zero-CPU-sync GPU SAC update (returns detached GPU tensors)."""
         obs, params, act, rew, next_obs, done = buf.sample(batch_size)
 
         with torch.no_grad():
@@ -238,19 +242,17 @@ class RlsSacAgent:
         loss_q = F.mse_loss(q1, y) + F.mse_loss(q2, y)
         self.opt_critic.zero_grad(set_to_none=True)
         loss_q.backward()
-        nn.utils.clip_grad_norm_(self.critic.parameters(), 5.0)
         self.opt_critic.step()
 
-        for p in self.critic.parameters():
+        for p in self._critic_params:
             p.requires_grad_(False)
         pi_act, pi_logp = self.actor.sample(obs)
         q1_pi, q2_pi = self.critic(obs, params, pi_act)
         loss_pi = (self.alpha.detach() * pi_logp - torch.min(q1_pi, q2_pi)).mean()
         self.opt_actor.zero_grad(set_to_none=True)
         loss_pi.backward()
-        nn.utils.clip_grad_norm_(self.actor.parameters(), 5.0)
         self.opt_actor.step()
-        for p in self.critic.parameters():
+        for p in self._critic_params:
             p.requires_grad_(True)
 
         loss_alpha = -(self.log_alpha * (pi_logp.detach() + self.target_entropy)).mean()
@@ -259,10 +261,9 @@ class RlsSacAgent:
         self.opt_alpha.step()
 
         with torch.no_grad():
-            for p, pt in zip(self.critic.parameters(), self.critic_target.parameters()):
-                pt.data.mul_(1.0 - self.tau).add_(self.tau * p.data)
+            torch._foreach_lerp_(self._target_params, self._critic_params, self.tau)
 
-        return float(loss_q.item()), float(loss_pi.item()), float(self.alpha.item())
+        return loss_q.detach(), loss_pi.detach(), self.alpha.detach()
 
     def update_sysid(self, ex_buf: ExcitedSysIdBuffer, batch_size: int = 512):
         hist, params = ex_buf.sample(batch_size)
@@ -272,9 +273,8 @@ class RlsSacAgent:
         loss = loss_invL + 0.5 * loss_fc
         self.opt_sysid.zero_grad(set_to_none=True)
         loss.backward()
-        nn.utils.clip_grad_norm_(self.sysid.parameters(), 5.0)
         self.opt_sysid.step()
-        return float(loss.item()), float(loss_invL.item())
+        return loss.detach(), loss_invL.detach()
 
     def save(self, path: str):
         torch.save(
