@@ -45,20 +45,24 @@ def encode_invL_scalar(beta: float) -> float:
     return float((beta - (1.0 / 0.075)) / 8.0)
 
 
-def step_reward_scalar(x_err: float, xd: float, th: float, thd: float, a: float, da: float, u_res: float, failed: bool) -> float:
+def step_reward_scalar(
+    x: float, x_err: float, xd: float, th: float, thd: float, a: float, da: float, u_res: float, failed: bool
+) -> float:
+    rail_pen = 60.0 * (max(abs(x) - 0.14, 0.0) ** 2)
     cost = (
-        18.0 * (th ** 2)
-        + 0.35 * (thd ** 2)
-        + 14.0 * (x_err ** 2)
-        + 0.50 * (np.sqrt(x_err ** 2 + 1e-4) - 0.01)
-        + 0.40 * (xd ** 2)
-        + 0.004 * (a ** 2)
-        + 0.025 * (da ** 2)
-        + 0.006 * (u_res ** 2)
+        16.0 * (th ** 2)
+        + 0.30 * (thd ** 2)
+        + 32.0 * (x_err ** 2)
+        + 1.60 * (np.sqrt(x_err ** 2 + 1e-4) - 0.01)
+        + 0.35 * (xd ** 2)
+        + 0.003 * (a ** 2)
+        + 0.020 * (da ** 2)
+        + 0.002 * (u_res ** 2)
+        + rail_pen
     )
     r = 2.0 - float(np.clip(cost, 0.0, 1.9))
     if failed:
-        r -= 10.0
+        r -= 15.0
     return r
 
 
@@ -109,7 +113,7 @@ def run_episode_eval(
                     encode_invL_scalar(rls.beta),
                     u_base / env.a_max,
                     float(np.clip(d_hat / 5.0, -2.0, 2.0)),
-                    float(np.clip(x_int / 0.10, -2.0, 2.0)),
+                    float(np.clip(x_int / 0.08, -2.0, 2.0)),
                 ], dtype=np.float32),
             ])
             with torch.no_grad():
@@ -135,7 +139,7 @@ def run_episode_eval(
         d_hat = 0.75 * d_hat + 0.25 * dist_raw
         prev_xd_m = xd_m
         prev_a = a
-        x_int = float(np.clip(0.995 * x_int + (xq - x_ref) * env.dt, -0.20, 0.20))
+        x_int = float(np.clip(0.992 * x_int + (xq - x_ref) * env.dt, -0.15, 0.15))
 
         L_rls = rls.update(thq, thd_m, xd_m, u_cmd=a)
         u_base_next = lqr_base.act_numpy(xq - x_ref, xd_m, thq, thd_m, prev_a, rls.beta)
@@ -158,7 +162,7 @@ def run_episode_eval(
         L_nn = env.decode_L(nn_invL_latched)
 
         ep_return += step_reward_scalar(
-            info["x"] - x_ref, info["xd"], info["theta"], info["thetad"], a, da, u_res, info["failed"]
+            info["x"], info["x"] - x_ref, info["xd"], info["theta"], info["thetad"], a, da, u_res, info["failed"]
         )
 
         trace["t"].append((step + 1) * env.dt)
@@ -208,21 +212,22 @@ def compute_metrics(trace: dict, L_true: float, ep_ret: float) -> dict:
 
 
 def quick_eval(agent: ResidualSacAgent | None, lqr_base: AnalyticalLQRBase, residual_enabled: bool = True):
-    """8-case deterministic benchmark: 4 rods x {nominal 10ms, harsh 20ms+fc0.40+gain0.90}."""
+    """16-case symmetric deterministic benchmark: 4 rods x {nominal, harsh} x {+0.18, -0.18}."""
     rets, ssx_list, ssth_list = [], [], []
     passed = 0
     for _, L, _ in RODS:
         for (fc, dly, gn) in [(0.25, 1, 1.0), (0.40, 2, 0.90)]:
-            tr, ok, r = run_episode_eval(
-                agent, lqr_base, L=L, init_theta=0.18, fc=fc, delay_steps=dly,
-                act_gain=gn, residual_enabled=residual_enabled,
-            )
-            rets.append(r)
-            if ok:
-                passed += 1
-                m = compute_metrics(tr, L, r)
-                ssx_list.append(m["ss_x_abs_mm"])
-                ssth_list.append(m["ss_th_rad"])
+            for th0 in (0.18, -0.18):
+                tr, ok, r = run_episode_eval(
+                    agent, lqr_base, L=L, init_theta=th0, fc=fc, delay_steps=dly,
+                    act_gain=gn, residual_enabled=residual_enabled,
+                )
+                rets.append(r)
+                if ok:
+                    passed += 1
+                    m = compute_metrics(tr, L, r)
+                    ssx_list.append(m["ss_x_abs_mm"])
+                    ssth_list.append(m["ss_th_rad"])
     mean_ret = float(np.mean(rets))
     mean_ssx = float(np.mean(ssx_list)) if ssx_list else 999.0
     mean_ssth = float(np.mean(ssth_list)) if ssth_list else 9.9
@@ -294,7 +299,7 @@ def plot_results(logs: dict, base_eval_ret: float, tb_nom, tb_harsh, tr_nom, tr_
     if len(ep_steps) > 0:
         axes[0].plot(ep_steps, ep_rets, color="#1f77b4", alpha=0.35, lw=1.2, label="训练批次随机回合回报")
     if len(ev_steps) > 0:
-        axes[0].plot(ev_steps, ev_rets, color="#d62728", marker="o", ms=3.5, lw=2.0, label="LQR-ResSAC 八工况确定性评测回报")
+        axes[0].plot(ev_steps, ev_rets, color="#d62728", marker="o", ms=3.5, lw=2.0, label="LQR-ResSAC 十六工况对称评测回报")
     axes[0].set_title("LQR-ResSAC GPU 并行训练回报曲线 (vs 纯解析 Base LQR)")
     axes[0].set_xlabel("环境交互总步数 (千步, 10 ms/步)")
     axes[0].set_ylabel("回合累计奖励")
@@ -390,32 +395,33 @@ def plot_results(logs: dict, base_eval_ret: float, tb_nom, tb_harsh, tr_nom, tr_
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     gpu_name = torch.cuda.get_device_name(0) if device == "cuda" else "CPU"
-    print(f"=== True LQR + Residual SAC (LQR-ResSAC) on {device} ({gpu_name}) ===")
+    print(f"=== True LQR + Residual SAC (Mirror-Aug) on {device} ({gpu_name}) ===")
 
     num_envs = 64
+    res_max = 2.5
     max_iters = 10000
-    warmup_iters = 60
-    critic_burnin_iters = 200
-    sac_updates_per_iter = 12
+    warmup_iters = 100
+    critic_burnin_iters = 300
+    sac_updates_per_iter = 10
     sysid_updates_per_iter = 2
     batch_size = 512
     eval_every = 250
     es_patience = 6
-    es_min_iters = 1500
-    es_min_delta = 1.5
+    es_min_iters = 2000
+    es_min_delta = 2.0
 
-    env = VecResidualPendulumGPU(num_envs=num_envs, device=device, seed=42)
+    env = VecResidualPendulumGPU(num_envs=num_envs, res_max=res_max, device=device, seed=42)
     lqr_base = env.lqr_base
     print(f"Analytical LQR Cubic Polynomial Base Max Fit Error = {lqr_base.max_fit_err:.5f}")
 
     base_ret, base_pass, base_ssx, base_ssth = quick_eval(None, lqr_base, residual_enabled=False)
     print(
-        f"[Frozen Base LQR Benchmark] 8-Case MeanRet={base_ret:6.2f} | Pass={base_pass}/8 | "
+        f"[Frozen Base LQR Benchmark] 16-Case MeanRet={base_ret:6.2f} | Pass={base_pass}/16 | "
         f"Mean_ss_x_abs={base_ssx:5.1f}mm | Mean_ss_th={base_ssth:.4f}rad"
     )
 
-    agent = ResidualSacAgent(actor_obs_dim=10, hist_dim=48, param_dim=4, res_max=4.5, device=device)
-    buf = GpuReplayBuffer(capacity=400_000, actor_obs_dim=10, param_dim=4, device=torch.device(device))
+    agent = ResidualSacAgent(actor_obs_dim=10, hist_dim=48, param_dim=4, res_max=res_max, actor_delay=2, device=device)
+    buf = GpuReplayBuffer(capacity=800_000, actor_obs_dim=10, param_dim=4, device=torch.device(device))
     ex_buf = ExcitedSysIdBuffer(capacity=150_000, hist_dim=48, param_dim=2, device=torch.device(device))
 
     actor_obs = env.get_actor_obs(env.obs_hist[:, -1, :])
@@ -440,16 +446,21 @@ def main():
     t_start = time.perf_counter()
     for it in range(1, max_iters + 1):
         final_iter = it
+        if it > 4000:
+            prog = (it - 4000) / max(1, (max_iters - 4000))
+            lr_scale = 0.25 + 0.75 * 0.5 * (1.0 + np.cos(np.pi * prog))
+            agent.set_lr_scale(float(lr_scale))
+
         with torch.no_grad():
             if it <= warmup_iters:
-                # Mild zero-centered residual exploration around frozen Base LQR
-                act_norm = torch.clamp(0.18 * torch.randn((num_envs, 1), device=device), -1.0, 1.0)
+                # Broad uniform residual exploration so Critic sees full action range before Actor updates
+                act_norm = torch.empty((num_envs, 1), device=device).uniform_(-0.7, 0.7)
             else:
                 act_norm, _ = agent.actor.sample(actor_obs)
 
         res_phys = act_norm * agent.res_max
         next_actor_obs, flat_hist, step_param, rew, failed, done, abs_phi = env.step(res_phys)
-        buf.add_batch(actor_obs, true_param, act_norm, rew, next_actor_obs, failed)
+        buf.add_batch_mirrored(actor_obs, true_param, act_norm, rew, next_actor_obs, failed)
         ex_buf.add_masked(flat_hist, step_param[:, :2], (abs_phi >= env.rls_min_phi) & (~failed))
 
         ep_ret += rew
@@ -509,20 +520,22 @@ def main():
             print(
                 f"Iter {it:5d}/{max_iters} | Steps {env_steps:7,d} | {env_steps/elapsed:6,.0f} st/s | "
                 f"TrainRet {tr_r:6.1f} | EvalRet {ev_ret:6.2f} (vs Base {ev_ret-base_ret:+6.2f}) | "
-                f"Pass {ev_pass}/8 | ss_x={ev_ssx:4.1f}mm th={ev_ssth:.4f} | SysId {invL_str}{tag}"
+                f"Pass {ev_pass}/16 | ss_x={ev_ssx:4.1f}mm th={ev_ssth:.4f} | SysId {invL_str}{tag}",
+                flush=True,
             )
 
-            # Honest early stopping: must beat Base LQR meaningfully on all 8 cases and plateau
+            # Honest early stopping: must beat Base LQR meaningfully on all 16 symmetric cases and plateau
             if (
                 it >= es_min_iters
-                and best_key[0] == 8
-                and best_ret > base_ret + 15.0
+                and best_key[0] == 16
+                and best_ret > base_ret + 25.0
                 and no_improve >= es_patience
             ):
                 early_stopped = True
                 print(
                     f">>> Early Stopping triggered at Iter {it} "
-                    f"(Best Iter {best_iter}, EvalRet {best_ret:.2f} vs Base {base_ret:.2f}, patience={es_patience})."
+                    f"(Best Iter {best_iter}, EvalRet {best_ret:.2f} vs Base {base_ret:.2f}, patience={es_patience}).",
+                    flush=True,
                 )
                 break
 
@@ -539,7 +552,10 @@ def main():
 
     summary, tb_nom, tb_harsh, tr_nom, tr_harsh = evaluate_head_to_head(agent, lqr_base, n_trials=25)
     summary["_meta"] = {
-        "branch": "LQR-ResSAC",
+        "branch": "lqr-ressac-exp-mirror-aug",
+        "version": "v3_lqr_ressac_mirror_aug",
+        "equivariant": False,
+        "res_max": res_max,
         "device": gpu_name,
         "num_envs": num_envs,
         "max_iters": max_iters,
@@ -549,8 +565,8 @@ def main():
         "total_env_steps": final_iter * num_envs,
         "train_seconds": round(total_time, 2),
         "env_steps_per_sec": round((final_iter * num_envs) / total_time, 1),
-        "base_lqr_8case_return": round(base_ret, 2),
-        "best_ressac_8case_return": round(best_ret, 2),
+        "base_lqr_16case_return": round(base_ret, 2),
+        "best_ressac_16case_return": round(best_ret, 2),
         "lqr_poly_max_fit_err": round(lqr_base.max_fit_err, 6),
         "final_sysid_invL_mse": round(logs["sysid_invL_mse"][-1], 6) if logs["sysid_invL_mse"] else None,
         "default_identifier": "IBP-RLS",

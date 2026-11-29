@@ -21,7 +21,7 @@ class VecResidualPendulumGPU:
         history_len: int = 8,
         rls_window: int = 6,
         a_max: float = 15.0,
-        res_max: float = 4.5,
+        res_max: float = 2.5,
         device: str = "cuda",
         seed: int = 42,
     ):
@@ -50,7 +50,7 @@ class VecResidualPendulumGPU:
         self.rls_min_phi = 0.025
 
         self.obs_dim = 6
-        self.actor_obs_dim = 10  # [obs6, invL_rls, u_base/15, d_hat/5, x_int/0.1]
+        self.actor_obs_dim = 10  # [obs6, invL_rls, u_base/15, d_hat/5, x_int/0.08]
         self.hist_dim = self.obs_dim * self.H
         self.param_dim = 4       # [invL_true, fc/0.5, (gain-1)/0.1, delay-1.5]
 
@@ -111,7 +111,7 @@ class VecResidualPendulumGPU:
                 self.encode_invL(self.rls_beta).unsqueeze(-1),
                 (self.u_base / self.a_max).unsqueeze(-1),
                 torch.clamp(self.d_hat / 5.0, -2.0, 2.0).unsqueeze(-1),
-                torch.clamp(self.x_int / 0.10, -2.0, 2.0).unsqueeze(-1),
+                torch.clamp(self.x_int / 0.08, -2.0, 2.0).unsqueeze(-1),
             ],
             dim=-1,
         )
@@ -242,7 +242,7 @@ class VecResidualPendulumGPU:
         self.prev_action = a
 
         # Leaky cart position integral for zero steady-state Coulomb friction offset
-        self.x_int = torch.clamp(0.995 * self.x_int + (xq - self.x_ref) * self.dt, -0.20, 0.20)
+        self.x_int = torch.clamp(0.992 * self.x_int + (xq - self.x_ref) * self.dt, -0.15, 0.15)
 
         # Update vectorized GPU IBP-RLS
         th_prev = self.rls_th[:, -1]
@@ -287,26 +287,28 @@ class VecResidualPendulumGPU:
         true_param = self.get_true_param()
 
         # Reward directly targeting Base LQR's real physical bottlenecks:
-        # Coulomb friction cart deadband, 20 ms delay ripple, and smoothness
+        # Coulomb friction cart deadband, 20 ms delay ripple, rail margin, and smoothness
         x_err = s[:, 0] - self.x_ref
         xd = s[:, 1]
         th = s[:, 2]
         thd = s[:, 3]
+        rail_pen = 60.0 * (torch.relu(torch.abs(s[:, 0]) - 0.14) ** 2)
         cost = (
-            18.0 * (th ** 2)
-            + 0.35 * (thd ** 2)
-            + 14.0 * (x_err ** 2)
-            + 0.50 * (torch.sqrt(x_err ** 2 + 1e-4) - 0.01)
-            + 0.40 * (xd ** 2)
-            + 0.004 * (a ** 2)
-            + 0.025 * (da ** 2)
-            + 0.006 * (u_res ** 2)
+            16.0 * (th ** 2)
+            + 0.30 * (thd ** 2)
+            + 32.0 * (x_err ** 2)
+            + 1.60 * (torch.sqrt(x_err ** 2 + 1e-4) - 0.01)
+            + 0.35 * (xd ** 2)
+            + 0.003 * (a ** 2)
+            + 0.020 * (da ** 2)
+            + 0.002 * (u_res ** 2)
+            + rail_pen
         )
         reward = 2.0 - torch.clamp(cost, 0.0, 1.9)
 
         failed = (torch.abs(th) > 0.45) | (torch.abs(s[:, 0]) > 0.22)
         truncated = self.step_count >= self.max_steps
         done = failed | truncated
-        reward = torch.where(failed, reward - 10.0, reward)
+        reward = torch.where(failed, reward - 15.0, reward)
 
         return actor_obs, flat_hist, true_param, reward, failed, done, torch.abs(phi)
