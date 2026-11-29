@@ -8,6 +8,7 @@ Upgrades over V1:
 """
 
 import json
+import math
 import os
 import time
 import numpy as np
@@ -198,25 +199,38 @@ def evaluate_all_rods(agent: RlsSacAgent, n_trials: int = 25):
     return summary, traces_nom, traces_harsh
 
 
-def quick_score(agent: RlsSacAgent) -> tuple[float, int, float, float]:
-    """Fast 4-rod score at +0.18 rad to checkpoint best policy."""
+def quick_score(agent: RlsSacAgent) -> tuple[float, int, float, float, float, float]:
+    """Deterministic 8-test score across all 4 rods at BOTH +0.18 and -0.18 rad."""
     score = 0.0
     passed = 0
     rod1_ripple = 9.9
     rod1_ssx = 999.0
+    ts_vals = []
+    ssx_vals = []
     for name, L, _ in RODS:
-        tr, ok = run_episode_eval(agent, L=L, init_theta=0.18, fc=0.25, delay_steps=1)
-        surv = len(tr["t"]) / 400.0
-        score += 200.0 * surv
-        if ok:
-            passed += 1
-            m = compute_metrics(tr, L)
-            w = 2.0 if name == "1号杆" else 1.0
-            score += 100.0 - w * (80.0 * m["ss_th_rad"] + 0.3 * abs(m["ss_x_mm"]) + 2.0 * m["ss_u_std"] + 1.0 * m["ts"])
-            if name == "1号杆":
-                rod1_ripple = m["ss_th_rad"]
-                rod1_ssx = m["ss_x_mm"]
-    return score, passed, rod1_ripple, rod1_ssx
+        w = 1.2 if name == "1号杆" else 1.0
+        for init_th in (0.18, -0.18):
+            tr, ok = run_episode_eval(agent, L=L, init_theta=init_th, fc=0.25, delay_steps=1)
+            surv = len(tr["t"]) / 400.0
+            score += 150.0 * surv
+            if ok:
+                passed += 1
+                m = compute_metrics(tr, L)
+                penalty = (
+                    12.0 * m["ts"]
+                    + 500.0 * m["ss_th_rad"]
+                    + 0.8 * abs(m["ss_x_mm"])
+                    + 25.0 * m["ss_u_std"]
+                )
+                score += 200.0 - w * penalty
+                ts_vals.append(m["ts"])
+                ssx_vals.append(abs(m["ss_x_mm"]))
+                if name == "1号杆" and init_th > 0:
+                    rod1_ripple = m["ss_th_rad"]
+                    rod1_ssx = m["ss_x_mm"]
+    mean_ts = float(np.mean(ts_vals)) if ts_vals else 4.0
+    mean_abs_ssx = float(np.mean(ssx_vals)) if ssx_vals else 999.0
+    return score, passed, rod1_ripple, rod1_ssx, mean_ts, mean_abs_ssx
 
 
 def plot_results(logs: dict, traces_nom: dict, traces_harsh: dict):
@@ -301,30 +315,48 @@ def plot_results(logs: dict, traces_nom: dict, traces_harsh: dict):
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     gpu_name = torch.cuda.get_device_name(0) if device == "cuda" else "CPU"
-    print(f"=== Strict Pure From-Scratch GPU IBP-RLS + SAC on {device} ({gpu_name}) ===")
+    print(f"=== Strict Pure From-Scratch GPU IBP-RLS + SAC on {device} ({gpu_name}) ===", flush=True)
 
     num_envs = 64
-    total_iters = 2000       # 2000 * 64 = 128,000 env steps (~3.5 min on RTX 4060)
-    warmup_iters = 50        # 3,200 pure uniform random warmup steps
-    sac_updates_per_iter = 16  # UTD = 0.25 -> 31,200 large-batch (512) SAC updates
+    total_iters = 10000       # Max 10,000 iters (640,000 env steps) with early stopping
+    warmup_iters = 50         # 3,200 pure uniform random warmup steps (zero prior policy)
+    sac_updates_per_iter = 16 # UTD = 0.25 -> large-batch (512) SAC updates
     sysid_updates_per_iter = 2
     batch_size = 512
+    replay_capacity = 500_000
+    eval_interval = 250
+    early_stop_patience = 6   # 6 consecutive evals (1,500 iters) plateau after 8/8 pass
+    early_stop_min_delta = 6.0
 
     env = VecInvertedPendulumGPU(num_envs=num_envs, device=device, seed=42)
     agent = RlsSacAgent(actor_obs_dim=7, hist_dim=48, param_dim=2, a_max=15.0, device=device)
 
     total_sac_updates = (total_iters - warmup_iters) * sac_updates_per_iter
-    actor_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-        agent.opt_actor, T_max=total_sac_updates, eta_min=4e-5
+    total_sysid_updates = (total_iters - warmup_iters) * sysid_updates_per_iter
+
+    def make_flat_cosine_lambda(total_steps: int, flat_frac: float, min_ratio: float):
+        flat_steps = int(total_steps * flat_frac)
+        decay_steps = max(1, total_steps - flat_steps)
+        def lr_lambda(step: int) -> float:
+            if step <= flat_steps:
+                return 1.0
+            prog = min(1.0, (step - flat_steps) / decay_steps)
+            return min_ratio + 0.5 * (1.0 - min_ratio) * (1.0 + math.cos(math.pi * prog))
+        return lr_lambda
+
+    # Constant LR through first 5,000 iters so Rods 3 & 4 converge cleanly, then gentle cosine decay
+    actor_sched = torch.optim.lr_scheduler.LambdaLR(
+        agent.opt_actor, make_flat_cosine_lambda(total_sac_updates, flat_frac=0.50, min_ratio=0.25)
     )
-    critic_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-        agent.opt_critic, T_max=total_sac_updates, eta_min=6e-5
+    critic_sched = torch.optim.lr_scheduler.LambdaLR(
+        agent.opt_critic, make_flat_cosine_lambda(total_sac_updates, flat_frac=0.50, min_ratio=0.25)
     )
-    sysid_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
-        agent.opt_sysid, T_max=(total_iters - warmup_iters) * sysid_updates_per_iter, eta_min=1e-4
+    sysid_sched = torch.optim.lr_scheduler.LambdaLR(
+        agent.opt_sysid, make_flat_cosine_lambda(total_sysid_updates, flat_frac=0.30, min_ratio=0.08)
     )
-    buf = GpuReplayBuffer(capacity=250_000, actor_obs_dim=7, param_dim=2, device=torch.device(device))
-    ex_buf = ExcitedSysIdBuffer(capacity=150_000, hist_dim=48, param_dim=2, device=torch.device(device))
+
+    buf = GpuReplayBuffer(capacity=replay_capacity, actor_obs_dim=7, param_dim=2, device=torch.device(device))
+    ex_buf = ExcitedSysIdBuffer(capacity=200_000, hist_dim=48, param_dim=2, device=torch.device(device))
 
     actor_obs = env.get_actor_obs(env.obs_hist[:, -1, :])
     true_param = env.get_true_param()
@@ -333,11 +365,21 @@ def main():
 
     logs = {"env_steps": [], "mean_ep_return": [], "sysid_steps": [], "sysid_invL_mse": [], "sysid_total_mse": []}
     sysid_grad_steps = 0
+    best_passed = -1
     best_score = -1e9
+    best_iter = 0
+    best_8of8_score = -1e9
+    reached_8of8 = False
+    no_improve_evals = 0
+    early_stopped = False
+    actual_iters = 0
+    best_sysid_mse = 1e9
+    best_sysid_sd = None
     best_path = os.path.join(OUT_DIR, "sysid_sac_checkpoint.pt")
 
     t_start = time.perf_counter()
     for it in range(1, total_iters + 1):
+        actual_iters = it
         with torch.no_grad():
             if it <= warmup_iters:
                 act_norm = torch.empty((num_envs, 1), device=device).uniform_(-0.8, 0.8)
@@ -370,53 +412,105 @@ def main():
                     sysid_sched.step()
                     sysid_grad_steps += 1
                 if it % 25 == 0:
+                    invL_val = float(ls_invL_t.item())
                     logs["sysid_steps"].append(sysid_grad_steps)
-                    logs["sysid_invL_mse"].append(float(ls_invL_t.item()))
+                    logs["sysid_invL_mse"].append(invL_val)
                     logs["sysid_total_mse"].append(float(ls_tot_t.item()))
+                    if len(logs["sysid_invL_mse"]) >= 5:
+                        sm_mse = float(np.mean(logs["sysid_invL_mse"][-5:]))
+                        if sm_mse < best_sysid_mse:
+                            best_sysid_mse = sm_mse
+                            best_sysid_sd = {k: v.detach().cpu().clone() for k, v in agent.sysid.state_dict().items()}
 
         if it % 40 == 0 and recent_rets:
             mean_r = float(np.mean(recent_rets[-128:]))
             logs["env_steps"].append(it * num_envs)
             logs["mean_ep_return"].append(mean_r)
 
-        if it % 200 == 0 or it == total_iters:
+        if it % eval_interval == 0 or it == total_iters:
             if device == "cuda":
                 torch.cuda.synchronize()
             elapsed = time.perf_counter() - t_start
             env_steps = it * num_envs
-            sc, passed, r1_rip, r1_ssx = quick_score(agent)
+            sc, passed, r1_rip, r1_ssx, mean_ts, mean_abs_ssx = quick_score(agent)
             mean_r = float(np.mean(recent_rets[-128:])) if recent_rets else 0.0
             invL_str = f"{logs['sysid_invL_mse'][-1]:.5f}" if logs["sysid_invL_mse"] else "n/a"
             tag = ""
-            if sc > best_score:
+            if (passed > best_passed) or (passed == best_passed and sc > best_score):
+                best_passed = passed
                 best_score = sc
+                best_iter = it
                 agent.save(best_path)
                 tag = " [BEST SAVED]"
+
+            if passed == 8:
+                reached_8of8 = True
+                if sc > best_8of8_score + early_stop_min_delta:
+                    best_8of8_score = sc
+                    no_improve_evals = 0
+                else:
+                    no_improve_evals += 1
+            elif reached_8of8:
+                no_improve_evals += 1
+
+            es_str = f" | ES {no_improve_evals}/{early_stop_patience}" if reached_8of8 else ""
+            lr_a = agent.opt_actor.param_groups[0]["lr"]
             print(
-                f"Iter {it:4d}/{total_iters} | Steps {env_steps:7,d} | {env_steps/elapsed:7,.0f} steps/s | "
-                f"Ret {mean_r:6.1f} | Pass {passed}/4 | SysId_MSE {invL_str} | "
-                f"Rod1 th={r1_rip:.4f} x={r1_ssx:+.1f}mm | Score {sc:7.1f}{tag}"
+                f"Iter {it:5d}/{total_iters} | Steps {env_steps:7,d} | {env_steps/elapsed:6,.0f} stp/s | "
+                f"Ret {mean_r:6.1f} | Pass {passed}/8 | ts={mean_ts:.2f}s |x|={mean_abs_ssx:4.1f}mm | "
+                f"R1 th={r1_rip:.4f} x={r1_ssx:+.1f}mm | MSE {invL_str} | lr {lr_a:.1e} | Sc {sc:7.1f}{es_str}{tag}",
+                flush=True,
             )
+
+            if reached_8of8 and no_improve_evals >= early_stop_patience:
+                early_stopped = True
+                print(
+                    f"\n>>> Early stopping triggered at Iter {it} "
+                    f"(8/8 passed, no score gain > {early_stop_min_delta:.1f} for {early_stop_patience} evals). "
+                    f"Best iter: {best_iter} (Score {best_score:.1f}).",
+                    flush=True,
+                )
+                break
 
     if device == "cuda":
         torch.cuda.synchronize()
     total_time = time.perf_counter() - t_start
-    print(f"\nTraining finished in {total_time:.2f}s ({(total_iters * num_envs)/total_time:,.0f} env steps/s)")
+    total_env_steps = actual_iters * num_envs
+    actual_sac_updates = max(0, actual_iters - warmup_iters) * sac_updates_per_iter
+    print(f"\nTraining finished at Iter {actual_iters} in {total_time:.2f}s ({total_env_steps/total_time:,.0f} env steps/s)", flush=True)
 
-    # Load best actor checkpoint while keeping fully converged SysIdNet weights
-    final_sysid_sd = {k: v.clone() for k, v in agent.sysid.state_dict().items()}
+    # Load best actor checkpoint and attach best converged SysIdNet weights
+    final_sysid_sd = {k: v.detach().cpu().clone() for k, v in agent.sysid.state_dict().items()}
+    final_sysid_sm = float(np.mean(logs["sysid_invL_mse"][-5:])) if len(logs["sysid_invL_mse"]) >= 5 else (
+        logs["sysid_invL_mse"][-1] if logs["sysid_invL_mse"] else 1e9
+    )
     agent.load(best_path)
-    agent.sysid.load_state_dict(final_sysid_sd)
+    if best_sysid_sd is not None and best_sysid_mse <= final_sysid_sm:
+        agent.sysid.load_state_dict({k: v.to(agent.device) for k, v in best_sysid_sd.items()})
+    else:
+        agent.sysid.load_state_dict({k: v.to(agent.device) for k, v in final_sysid_sd.items()})
     agent.save(best_path)
+
     summary, traces_nom, traces_harsh = evaluate_all_rods(agent, n_trials=25)
+    peak_ret = round(float(max(logs["mean_ep_return"])), 2) if logs["mean_ep_return"] else None
     summary["_meta"] = {
         "device": gpu_name,
         "num_envs": num_envs,
-        "total_env_steps": total_iters * num_envs,
-        "total_sac_updates": (total_iters - warmup_iters) * sac_updates_per_iter,
+        "max_iters": total_iters,
+        "actual_iters": actual_iters,
+        "early_stopped": early_stopped,
+        "best_iter": best_iter,
+        "best_passed_8": best_passed,
+        "best_score": round(float(best_score), 2),
+        "peak_mean_return": peak_ret,
+        "total_env_steps": total_env_steps,
+        "total_sac_updates": actual_sac_updates,
         "train_seconds": round(total_time, 2),
-        "env_steps_per_sec": round((total_iters * num_envs) / total_time, 1),
+        "env_steps_per_sec": round(total_env_steps / total_time, 1),
         "final_sysid_invL_mse": round(logs["sysid_invL_mse"][-1], 6) if logs["sysid_invL_mse"] else None,
+        "best_sysid_invL_mse": round(float(best_sysid_mse), 6) if best_sysid_sd is not None else None,
+        "gamma": agent.gamma,
+        "replay_capacity": replay_capacity,
         "default_identifier": "IBP-RLS",
     }
 
@@ -424,16 +518,17 @@ def main():
         json.dump(summary, f, ensure_ascii=False, indent=2)
 
     plot_results(logs, traces_nom, traces_harsh)
-    print("\n=== Final 4-Rod Summary (Best Checkpoint, Default IBP-RLS) ===")
+    print("\n=== Final 4-Rod Summary (Best Checkpoint, Default IBP-RLS) ===", flush=True)
     for name, _, _ in RODS:
         s = summary[name]
         n0 = s["nom_018"]
         h0 = s["harsh_018"]
         print(
-            f"{name} (L={s['L_mm']}mm): SR={s['sr_pct']}% | ts={n0['ts']:.2f}s | "
-            f"ss_x={n0['ss_x_mm']:+.2f}mm | ss_th={n0['ss_th_rad']:.4f}rad | ss_u_std={n0['ss_u_std']:.3f} | "
-            f"IBP-RLS_err(nom/harsh)={n0['rls_err_mm']:.2f}/{h0['rls_err_mm']:.2f}mm | "
-            f"SysIdNet_err(nom/harsh)={n0['nn_err_mm']:.2f}/{h0['nn_err_mm']:.2f}mm"
+            f"{name} (L={s['L_mm']}mm): SR={s['sr_pct']}% | mean_ts={s['mean_ts_s']:.3f}s | "
+            f"nom_ts={n0['ts']:.2f}s | ss_x={n0['ss_x_mm']:+.2f}mm | ss_th={n0['ss_th_rad']:.4f}rad | "
+            f"ss_u_std={n0['ss_u_std']:.3f} | IBP-RLS_err(nom/harsh)={n0['rls_err_mm']:.2f}/{h0['rls_err_mm']:.2f}mm | "
+            f"SysIdNet_err(nom/harsh)={n0['nn_err_mm']:.2f}/{h0['nn_err_mm']:.2f}mm",
+            flush=True,
         )
 
 

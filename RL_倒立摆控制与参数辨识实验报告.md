@@ -36,15 +36,15 @@ $$\ddot{x} = u_{\text{eff}}, \qquad \ddot{\theta} = \frac{3g}{4L}\sin\theta + \f
 | 编码器量化与求导 | 小车 $0.09425/4000\ \text{m}$，摆角 $2\pi/4000\ \text{rad}$ | 4000 脉冲光电编码器及后向差分 |
 | 初始摆角偏差 | $\theta(0) \sim \mathcal{U}(-0.20,\ +0.20)\ \text{rad}$ | 人工拎摆进入 0.25 rad 保护区 |
 
-### 2.3 防自杀正底薪二次型奖励函数
+### 2.3 防自杀正底薪二次型奖励函数与软限位护栏
 
-结合多轮奖励探索结论，单步奖励保持正存活底薪以杜绝抢救瞬态负回报引起的早倒自杀偏置，同时维持摆角对位移约 `1.54 : 1` 主导比例以避免倒立摆右半平面零点诱发耦合极限环，并较 V1 显著加大双速度阻尼来抑制最短 1 号杆尾部抖动：
+结合多轮奖励探索结论，单步奖励保持正存活底薪以杜绝抢救瞬态负回报引起的早倒自杀偏置，维持摆角对位移约 `1.54 : 1` 主导比例以避免倒立摆右半平面零点诱发耦合极限环，并较初版显著加大双速度阻尼抑制最短 1 号杆尾部抖动。为帮助 3、4 号长杆在大初角下提前主动刹车，在 $|x_t| > 0.14\ \text{m}$ 区域引入光滑导轨软护栏惩罚，该项在中心区 $|x_t| \le 0.14\ \text{m}$ 内恒为零，不影响稳态居中精度：
 
-$$c_t = 10.0\,\theta_t^2 + 0.22\,\dot{\theta}_t^2 + 6.5\,(x_t - x_{\text{ref}})^2 + 0.28\,\dot{x}_t^2 + 0.004\,a_t^2 + 0.025\,(a_t - a_{t-1})^2$$
+$$c_t = 10.0\,\theta_t^2 + 0.22\,\dot{\theta}_t^2 + 6.5\,(x_t - x_{\text{ref}})^2 + 0.28\,\dot{x}_t^2 + 0.004\,a_t^2 + 0.025\,(a_t - a_{t-1})^2 + 80.0\,\max\bigl(|x_t| - 0.14,\ 0\bigr)^2$$
 
 $$r_t = 1.5 - \operatorname{clip}(c_t,\ 0.0,\ 1.4)$$
 
-当 $|\theta_t| > 0.45\ \text{rad}$ 或 $|x_t| > 0.22\ \text{m}$ 时判定失稳终止并追加 `-8.0` 惩罚。
+当 $|\theta_t| > 0.45\ \text{rad}$ 或 $|x_t| > 0.22\ \text{m}$ 时判定失稳终止并追加 `-15.0` 惩罚。
 
 ---
 
@@ -88,48 +88,52 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    S1["1. 纯从零 GPU 并行训练 / train_and_eval.py / 64 并行 12.8 万步零先验学习"] --> S2["2. 四杆随机压力测试 / 1-4 号杆各 25 次测试 / 核验短杆改善与双辨识精度"]
+    S1["1. 纯从零 GPU 并行训练 / train_and_eval.py / 64 并行 48 万步早停收敛"] --> S2["2. 四杆随机压力测试 / 1-4 号杆各 25 次测试 / 全四杆 100% 稳摆与双辨识核验"]
     S2 --> S3["3. MuJoCo 3D 可视化 / render_mujoco_gif.py / 统一输出至 assets 目录"]
-    S2 --> S4["4. Simulink 零依赖导出 / export_simulink.py / 误差 1.91e-06 嵌入 IBP-RLS 与 Actor"]
+    S2 --> S4["4. Simulink 零依赖导出 / export_simulink.py / 误差 3.81e-06 嵌入 IBP-RLS 与 Actor"]
     S4 --> S5["5. Pendulum.slx 在环部署 / 替换实验 6 或 14 控制器 / 复用 10 ms 驱动与 0.25 rad 保护"]
 ```
 
 ---
 
-## 4. RTX 4060 并行训练过程与收敛分析
+## 4. RTX 4060 并行训练过程与早停收敛分析
 
-在 [train_and_eval.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/train_and_eval.py) 中，64 个并行环境在前 50 轮执行纯均匀随机热身，随后每轮采样 64 步并集中执行 16 次批大小为 512 的 SAC 更新与 2 次 `SysIdNet` 更新，总计执行 `128,000` 步环境交互与 `31,200` 次大批量 SAC 梯度更新，在 RTX 4060 上耗时 **228.08 s**，综合吞吐 **561 步每秒**，较初版单环境 CPU 提速近 **4 倍**，且单步梯度更新批量放大了 4 倍。
+在 [train_and_eval.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/train_and_eval.py) 中，策略训练完全从随机权重初始化起步，64 个并行环境在前 50 轮执行纯均匀随机热身，随后每轮采样 64 步并执行 16 次批大小为 512 的 SAC 更新与 2 次 `SysIdNet` 更新。为兼顾长杆远视野刹车规划与长程训练稳定性，将折扣因子提升至 $\gamma = 0.992$ 对应 1.25 s 有效视野，GPU 回放池扩容至 50 万条，对 Critic 与 Actor 施加范数上限 10.0 的梯度裁剪，学习率在前 5000 轮维持恒定以充分覆盖 3、4 号长杆，后半程采用平缓余弦退火。训练上限设为 10,000 轮，每 250 轮在全部 4 根摆杆的 `+0.18 rad` 与 `-0.18 rad` 共 8 组确定性工况上打分并执行平台期早停。
+
+实测在第 **6,000 轮** 首次以 **`8/8` 全通过** 刷新最高综合分 **`2200.09`**，此后连续 6 次评测未见超过 `6.0` 分的进一步提升，于第 **7,500 轮** 干净触发早停，累计交互 **`480,000` 步** 与 **`119,200` 次** 大批量 SAC 更新，RTX 4060 耗时 **945.93 s**，综合吞吐 **507.4 步每秒**。
 
 ![纯从零 GPU 并行 SAC 训练回报与改进 SysIdNet 收敛曲线](assets/training_curve.png)
 
 从 `assets/training_curve.png` 可以清晰看到：
 
-1. **纯从零 SAC 单调稳健攀升**：在完全没有 LQR 预热和 PD 教师样本的前提下，回合累计奖励从接近 0 一路单调爬升至 **356.1** 且在 2000 轮末段仍保持向上趋势，得益于 `LayerNorm` 双评论家与 25 万大容量回放池，全程无任何价值过估计回落。
-2. **改进神经网络辨识器 `SysIdNet` 彻底收敛**：`1/L` 监督 MSE 从初期 `0.16` 迅速收敛至最低 **`0.00752`**，末期稳定在 **`0.00821`**，较初版 `0.045` 的震荡平台下降超过 5 倍。
+1. **纯从零 SAC 全程无崩溃单调攀升**：在零 LQR 预热与零 PD 教师样本的前提下，回合累计奖励从接近 0 稳健爬升至峰值 **496.17**，较此前 2,000 轮短程运行的 `356.1` 大幅跃升，且全程未出现价值过估计回落。
+2. **改进神经网络辨识器 `SysIdNet` 进一步收紧**：`1/L` 监督 MSE 从初期约 `0.14` 迅速收敛，最优滑动平均 MSE 降至 **`0.00576`**，末期稳定在 **`0.00622`**，训练结束自动装配最优 `Actor` 权重与最优 `SysIdNet` 权重。
 
 ---
 
-## 5. 四杆实测指标、最短杆改善与诚实局限分析
+## 5. 四杆全通过实测指标与泛化控制分析
 
-使用这份 100% 纯从零训练出的检查点 [sysid_sac_checkpoint.pt](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/sysid_sac_checkpoint.pt)，在默认 IBP-RLS 驱动下对 1 至 4 号摆杆各做 25 次随机初角 $\theta(0) \in [-0.20,\ +0.20]\ \text{rad}$、随机摩擦与延迟压力测试，实测数据汇总如下：
+使用第 6,000 轮最优纯从零检查点 [sysid_sac_checkpoint.pt](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/sysid_sac_checkpoint.pt)，在默认 IBP-RLS 驱动下对 1 至 4 号摆杆各执行 25 次随机初角 $\theta(0) \in [-0.20,\ +0.20]\ \text{rad}$、随机摩擦与延迟压力测试，同时测试标称 10 ms 与严苛 20 ms 强摩擦工况，实测数据汇总如下：
 
-| 摆杆编号与真实杆长 $L$ | 随机稳摆成功率 | 随机平均收敛时间 | `+0.18 rad` 稳态小车偏移 | `+0.18 rad` 末段摆角幅值 | 末段控制标准差 $\sigma_u$ | 标称 10 ms 误差 IBP-RLS / NN | 严苛 20 ms 强摩误差 IBP-RLS / NN |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 号杆 57.0 mm | **100.0%** | **2.31 s** | **-5.78 mm** | **0.0219 rad** | **0.327 m/s^2** | 3.01 mm / **0.29 mm** | **0.59 mm** / 2.18 mm |
-| 2 号杆 65.0 mm | **100.0%** | **2.57 s** | **+11.46 mm** | **0.0227 rad** | **0.339 m/s^2** | 3.01 mm / **0.45 mm** | 0.52 mm / **0.41 mm** |
-| 3 号杆 89.0 mm | 52.0% | 3.42 s | 触边终止 | 触边终止 | 1.200 m/s^2 | 1.75 mm / **0.44 mm** | **0.18 mm** / 3.09 mm |
-| 4 号杆 110.0 mm | 60.0% | 2.68 s | 触边终止 | 触边终止 | 1.298 m/s^2 | **1.48 mm** / 4.07 mm | **0.16 mm** / 4.16 mm |
+| 摆杆编号与真实杆长 $L$ | 随机稳摆成功率 | 随机平均收敛时间 | `+0.18 rad` 收敛时间 / 最大位移 | `+0.18 rad` 稳态小车偏移 | `+0.18 rad` 末段摆角幅值 | 末段控制标准差 $\sigma_u$ | 标称 10 ms 误差 IBP-RLS / NN | 严苛 20 ms 强摩误差 IBP-RLS / NN |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 号杆 57.0 mm | **100.0%** | **2.05 s** | 3.00 s / 88.23 mm | **-13.27 mm** | **0.0197 rad** | **0.330 m/s^2** | 0.84 mm / **0.59 mm** | **0.08 mm** / 0.75 mm |
+| 2 号杆 65.0 mm | **100.0%** | **1.26 s** | **0.90 s** / 98.32 mm | -53.63 mm | **0.0117 rad** | **0.241 m/s^2** | **0.51 mm** / 1.58 mm | **0.30 mm** / 3.72 mm |
+| 3 号杆 89.0 mm | **100.0%** | **0.96 s** | 1.52 s / **78.46 mm** | +23.89 mm | **0.0050 rad** | **0.285 m/s^2** | **0.09 mm** / 4.76 mm | **0.20 mm** / 5.68 mm |
+| 4 号杆 110.0 mm | **100.0%** | **1.12 s** | 3.00 s / 98.66 mm | +33.11 mm | **0.0197 rad** | **0.329 m/s^2** | **0.21 mm** / 3.58 mm | **0.15 mm** / 10.12 mm |
 
 ![纯从零 IBP-RLS 与 SAC 策略在 1~4 号摆杆上的泛化控制曲线](assets/multi_rod_eval.png)
 
-结合 `assets/multi_rod_eval.png` 可得出两项非常直观且真实的工程结论：
+结合 `assets/multi_rod_eval.png` 与 `metrics_summary.json` 可得出三项清晰实证结论：
 
-1. **最短 1 号杆与 2 号杆控制品质显著优于初版 V1**
-   在完全从零探索的条件下，1 号最短杆实现 **100.0%** 稳摆成功率，随机平均收敛时间由初版 `2.95 s` 缩短至 **`2.31 s`**；在 `+0.18 rad` 测试下，初版约 `-45 mm` 的小车偏置收窄至 **`-5.78 mm`**，末段控制标准差降至 **`0.327 m/s^2`**，彻底摆脱了初版尾部剧烈锯齿抖动。
-2. **如实记录有限步数下纯从零 SAC 的多尺度覆盖局限**
-   在 12.8 万步、零物理先验的有限预算内，策略率先学会了 1、2 号短中杆的精准居中稳摆，但 3、4 号长杆在 `+0.18 rad` 极限大初角下因刹车距离更长，在约 `0.7 至 0.8 s` 时小车位移越过 `-0.22 m` 导轨限位，随机成功率为 `52%` 与 `60%`。这也从反面印证了为何工程界常采用我们在 `LQR-ResSAC` 分支归档的思路，即以已知物理模型先验保证全杆安全边界，再让强化学习专注学习非线性残差补偿。
+1. **纯从零 SAC 首次实现 1 至 4 号全杆 100.0% 稳摆通杀**
+   全部 100 次随机压力测试实现 **100/100 满贯**，3 号杆与 4 号杆的随机成功率由短程 2,000 轮时的 `52%` 与 `60%` 彻底跃升至 **`100.0%`**，且 4 根摆杆在 `+0.18 rad`、`-0.18 rad` 标称测试以及 20 ms 延迟叠加 `0.40 m/s^2` 强摩擦、0.92 增益失配的严苛测试中全部无失稳通过。
+2. **远视野折扣与导轨软护栏彻底消除长杆触边**
+   在 `+0.18 rad` 极限大初角下，策略在初始 `0.05 s` 迅速输出约 `-9 m/s^2` 强力抢救，随即在 `0.10 至 0.25 s` 果断反向刹车，将 1 至 4 号杆的最大小车行程全部压缩至 **`78.46 至 98.66 mm`**，不到导轨限位 `220 mm` 的一半。末段摆角幅值均压低至 **`0.0050 至 0.0197 rad`**，末段控制标准差维持在 **`0.241 至 0.330 m/s^2`**，无高频锯齿抖动。
+3. **纯从零路线的客观特征与工程权衡**
+   纯从零 SAC 在完全无物理先验的前提下成功学会了跨两倍杆长的统一非线性稳摆与刹车策略，但仍需要约 48 万步交互、耗时 15.8 分钟才稳定进入 `8/8` 平台期，且在 20 ms 强摩擦工况下 2、4 号杆存在约 `115 至 120 mm` 的稳态位置偏置。这与 `LQR-ResSAC` 分支“物理基底先验加残差快速微调”形成了清晰的工程对照。
 
-通过 [render_mujoco_gif.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/render_mujoco_gif.py) 已将全部 MuJoCo 3D 控制动图统一输出至 `assets/` 目录，包含 1 号短杆专项动图 [rod1_mujoco_control.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/rod1_mujoco_control.gif)、2 号杆动图 [rod2_mujoco_control.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/rod2_mujoco_control.gif) 与多杆演示动图 [multi_rod_mujoco_demo.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/multi_rod_mujoco_demo.gif)。
+通过 [render_mujoco_gif.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/render_mujoco_gif.py) 已将全部 MuJoCo 3D 控制动图统一输出至 `assets/` 目录，包含 1 号短杆专项动图 [rod1_mujoco_control.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/rod1_mujoco_control.gif)、2 号杆动图 [rod2_mujoco_control.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/rod2_mujoco_control.gif) 与覆盖 1、2、4 号杆的多杆演示动图 [multi_rod_mujoco_demo.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/multi_rod_mujoco_demo.gif)。
 
 ![MuJoCo 3D 渲染预览图 2 号杆](assets/mujoco_preview_rod2.png)
 
@@ -143,19 +147,19 @@ flowchart TD
 
 ![默认 IBP-RLS 与改进 SysIdNet 四杆在线辨识对比](assets/sysid_comparison.png)
 
-从 `assets/sysid_comparison.png` 与实测误差可以看到，两类在线辨识方法在 V2 升级后都展现出极高精度：
+从 `assets/sysid_comparison.png` 与实测误差可以看到，伴随控制瞬态激励更加干脆充分，在线参数辨识精度进一步跃升：
 
-1. **默认解析法 IBP-RLS 在严苛延迟与强摩擦下保持亚毫米级精度**
-   在 20 ms 延迟叠加 `0.40 m/s^2` 强摩擦和 `0.92` 增益失配下，四根摆杆的 IBP-RLS 误差全部压低至 **`0.16 至 0.59 mm`**，相比初版 `15.7 至 19.3 mm` 偏置改善超过 30 倍；在标准 10 ms 工况下误差也控制在 `1.48 至 3.01 mm`，且稳态后绝对水平无漂移。
-2. **持续激励门控版 `SysIdNet` 彻底摆脱初版稳态回落缺陷**
-   经过激励门控采样与稳态锁存改造，1 至 3 号杆标称误差降至 **`0.29 至 0.45 mm`**，4 号杆误差由初版 `26.35 mm` 骤降至 **`4.07 mm`**，且全工况下均不再出现向 75 mm 先验均值回落的现象。
+1. **默认解析法 IBP-RLS 在全四杆、全工况下全部进入亚毫米级**
+   在标准 10 ms 工况下，1 至 4 号杆的 IBP-RLS 辨识误差全面压低至 **`0.09 至 0.84 mm`**；在 20 ms 延迟叠加 `0.40 m/s^2` 强摩擦和 `0.92` 增益失配的严苛工况下，四杆误差更是低至 **`0.08 至 0.30 mm`**，且约 `0.08 s` 即锁定真实杆长，稳态全程零漂移。
+2. **持续激励门控版 `SysIdNet` 稳定无回落**
+   经过激励门控采样与稳态锁存改造，1 至 4 号杆标称误差分别为 **`0.59、1.58、4.76、3.58 mm`**，严苛工况下为 `0.75 至 10.12 mm`，全工况下彻底消除稳态向 75 mm 先验均值漂移的缺陷。
 3. **默认架构选型依据**
-   `IBP-RLS` 无需任何训练数据、无网络参数负担，并在 20 ms 强摩擦工况下稳定维持亚毫米误差，因此作为控制器默认在线参数辨识器写入 Simulink 实时代码，同时保留 `SysIdNet` 作为数据驱动辨识对照基准。
+   `IBP-RLS` 无需任何训练数据、零神经网络参数开销，且在标称与严苛延迟强摩擦工况下均保持 **亚毫米级** 绝对精度，因此作为控制器默认在线参数辨识器写入 Simulink 实时代码，同时保留 `SysIdNet` 作为数据驱动辨识对照基准。
 
 ---
 
 ## 7. Simulink 零依赖导出与版本总结
 
-运行 [export_simulink.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/export_simulink.py) 已将默认 **IBP-RLS 与 7 维纯从零 SAC 策略权重** 导出为零工具箱依赖的 Simulink 脚本 [rl_controller_simulink.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/rl_controller_simulink.m) 及 NumPy 权重 [rl_policy_weights.npz](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/rl_policy_weights.npz)。30 组随机输入校验表明，纯矩阵前向推理与 PyTorch 原模型的最大绝对误差仅为 **`1.907e-06`**，脚本体积仅 `55.8 KB`，可直接粘贴进 `Pendulum.slx` 实验 6 或实验 14 的 MATLAB Function 模块在 10 ms 周期下运行。
+运行 [export_simulink.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/export_simulink.py) 已将默认 **IBP-RLS 与 7 维纯从零 SAC 策略权重** 导出为零工具箱依赖的 Simulink 脚本 [rl_controller_simulink.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/rl_controller_simulink.m) 及 NumPy 权重 [rl_policy_weights.npz](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/rl_policy_weights.npz)。30 组随机输入校验表明，纯矩阵前向推理与 PyTorch 原模型的最大绝对误差仅为 **`3.815e-06`**，脚本体积仅 `55.0 KB`，可直接粘贴进 `Pendulum.slx` 实验 6 或实验 14 的 MATLAB Function 模块在 10 ms 周期下运行。
 
-如后续需要对比“纯从零强化学习”与“物理模型先验加残差强化学习”，只需执行 `git checkout LQR-ResSAC` 即可切回已归档的 LQR 引导基线分支继续开发。
+如后续需要对比“纯从零强化学习”与“物理模型先验加残差强化学习”，只需执行 `git checkout LQR-ResSAC` 即可切回已归档的 LQR 残差基线分支继续对比研究。

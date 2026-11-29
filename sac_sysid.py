@@ -204,7 +204,7 @@ class RlsSacAgent:
         device: str = "cuda",
     ):
         self.device = torch.device(device)
-        self.gamma = 0.99
+        self.gamma = 0.992
         self.tau = 0.005
         self.a_max = a_max
         self.target_entropy = -1.0
@@ -242,6 +242,7 @@ class RlsSacAgent:
         loss_q = F.mse_loss(q1, y) + F.mse_loss(q2, y)
         self.opt_critic.zero_grad(set_to_none=True)
         loss_q.backward()
+        torch.nn.utils.clip_grad_norm_(self._critic_params, 10.0)
         self.opt_critic.step()
 
         for p in self._critic_params:
@@ -251,6 +252,7 @@ class RlsSacAgent:
         loss_pi = (self.alpha.detach() * pi_logp - torch.min(q1_pi, q2_pi)).mean()
         self.opt_actor.zero_grad(set_to_none=True)
         loss_pi.backward()
+        torch.nn.utils.clip_grad_norm_(self.actor.parameters(), 10.0)
         self.opt_actor.step()
         for p in self._critic_params:
             p.requires_grad_(True)
