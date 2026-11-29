@@ -131,26 +131,40 @@ class SysIdNet(nn.Module):
 
 
 class ResidualGaussianActor(nn.Module):
-    """Near-zero initialized residual policy outputting delta_u in [-res_max, +res_max]."""
+    """Z2 odd-equivariant near-zero initialized residual policy outputting delta_u in [-res_max, +res_max].
 
-    def __init__(self, in_dim: int = 10, res_max: float = 4.5):
+    Guarantees mu(M*s) == -mu(s) and mu(0) == 0 identically for any rod length,
+    eliminating steady-state DC cart bias and left-right failure asymmetry.
+    """
+
+    def __init__(self, in_dim: int = 10, res_max: float = 2.5):
         super().__init__()
         self.res_max = res_max
         self.fc1 = nn.Linear(in_dim, 64)
         self.fc2 = nn.Linear(64, 64)
         self.mu = nn.Linear(64, 1)
         self.log_std = nn.Linear(64, 1)
-        # Standard Residual RL init: near-zero initial residual -> starts cleanly at Base LQR
+        # Odd dims (-1): x_err, xd, sin(th), thd, prev_a, u_base, d_hat, x_int
+        # Even dims (+1): cos(th)-1, invL_rls
+        self.register_buffer(
+            "sym_mask",
+            torch.tensor([-1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, -1.0, -1.0], dtype=torch.float32),
+        )
         nn.init.uniform_(self.mu.weight, -1e-3, 1e-3)
         nn.init.zeros_(self.mu.bias)
         nn.init.zeros_(self.log_std.weight)
         nn.init.constant_(self.log_std.bias, -2.0)
 
-    def forward(self, x: torch.Tensor):
+    def _raw_forward(self, x: torch.Tensor):
         h = torch.tanh(self.fc1(x))
         h = torch.tanh(self.fc2(h))
-        mu = self.mu(h)
-        log_std = torch.clamp(self.log_std(h), -5.0, 1.0)
+        return self.mu(h), self.log_std(h)
+
+    def forward(self, x: torch.Tensor):
+        mu_pos, ls_pos = self._raw_forward(x)
+        mu_neg, ls_neg = self._raw_forward(x * self.sym_mask)
+        mu = 0.5 * (mu_pos - mu_neg)
+        log_std = torch.clamp(0.5 * (ls_pos + ls_neg), -5.0, -0.3)
         return mu, log_std
 
     def sample(self, x: torch.Tensor):
@@ -198,14 +212,15 @@ class ResidualSacAgent:
         actor_obs_dim: int = 10,
         hist_dim: int = 48,
         param_dim: int = 4,
-        res_max: float = 4.5,
+        res_max: float = 2.5,
         device: str = "cuda",
     ):
         self.device = torch.device(device)
         self.gamma = 0.992
         self.tau = 0.005
         self.res_max = res_max
-        self.target_entropy = -1.5
+        self.target_entropy = -1.2
+        self._update_step = 0
 
         self.actor = ResidualGaussianActor(actor_obs_dim, res_max).to(self.device)
         self.critic = TwinCritic(actor_obs_dim, param_dim).to(self.device)
@@ -213,18 +228,26 @@ class ResidualSacAgent:
         self.critic_target.load_state_dict(self.critic.state_dict())
         self.sysid = SysIdNet(hist_dim, 2).to(self.device)
 
-        self.opt_actor = torch.optim.Adam(self.actor.parameters(), lr=2.5e-4)
-        self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=5e-4)
+        self.base_lr_actor = 1.5e-4
+        self.base_lr_critic = 4.0e-4
+        self.opt_actor = torch.optim.Adam(self.actor.parameters(), lr=self.base_lr_actor)
+        self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=self.base_lr_critic)
         self.opt_sysid = torch.optim.AdamW(self.sysid.parameters(), lr=1.2e-3, weight_decay=1e-4)
-        self.log_alpha = torch.tensor([-3.0], device=self.device, requires_grad=True)
-        self.opt_alpha = torch.optim.Adam([self.log_alpha], lr=3e-4)
+        self.log_alpha = torch.tensor([-3.5], device=self.device, requires_grad=True)
+        self.opt_alpha = torch.optim.Adam([self.log_alpha], lr=2.0e-4)
 
         self._critic_params = list(self.critic.parameters())
         self._target_params = list(self.critic_target.parameters())
 
+    def set_lr_scale(self, scale: float):
+        for g in self.opt_actor.param_groups:
+            g["lr"] = self.base_lr_actor * scale
+        for g in self.opt_critic.param_groups:
+            g["lr"] = self.base_lr_critic * scale
+
     @property
     def alpha(self) -> torch.Tensor:
-        return self.log_alpha.exp().clamp(1e-4, 0.5)
+        return self.log_alpha.exp().clamp(1e-4, 0.15)
 
     def update_critic_only(self, buf: GpuReplayBuffer, batch_size: int = 512):
         obs, params, act, rew, next_obs, done = buf.sample(batch_size)
@@ -237,12 +260,14 @@ class ResidualSacAgent:
         loss_q = F.mse_loss(q1, y) + F.mse_loss(q2, y)
         self.opt_critic.zero_grad(set_to_none=True)
         loss_q.backward()
+        torch.nn.utils.clip_grad_norm_(self._critic_params, 10.0)
         self.opt_critic.step()
         with torch.no_grad():
             torch._foreach_lerp_(self._target_params, self._critic_params, self.tau)
         return loss_q.detach()
 
-    def update_sac(self, buf: GpuReplayBuffer, batch_size: int = 512):
+    def update_sac(self, buf: GpuReplayBuffer, batch_size: int = 512, actor_delay: int = 2):
+        self._update_step += 1
         obs, params, act, rew, next_obs, done = buf.sample(batch_size)
 
         with torch.no_grad():
@@ -255,28 +280,32 @@ class ResidualSacAgent:
         loss_q = F.mse_loss(q1, y) + F.mse_loss(q2, y)
         self.opt_critic.zero_grad(set_to_none=True)
         loss_q.backward()
+        torch.nn.utils.clip_grad_norm_(self._critic_params, 10.0)
         self.opt_critic.step()
 
-        for p in self._critic_params:
-            p.requires_grad_(False)
-        pi_act, pi_logp = self.actor.sample(obs)
-        q1_pi, q2_pi = self.critic(obs, params, pi_act)
-        loss_pi = (self.alpha.detach() * pi_logp - torch.min(q1_pi, q2_pi)).mean()
-        self.opt_actor.zero_grad(set_to_none=True)
-        loss_pi.backward()
-        self.opt_actor.step()
-        for p in self._critic_params:
-            p.requires_grad_(True)
+        loss_pi = None
+        if self._update_step % actor_delay == 0:
+            for p in self._critic_params:
+                p.requires_grad_(False)
+            pi_act, pi_logp = self.actor.sample(obs)
+            q1_pi, q2_pi = self.critic(obs, params, pi_act)
+            loss_pi = (self.alpha.detach() * pi_logp - torch.min(q1_pi, q2_pi)).mean()
+            self.opt_actor.zero_grad(set_to_none=True)
+            loss_pi.backward()
+            torch.nn.utils.clip_grad_norm_(self.actor.parameters(), 5.0)
+            self.opt_actor.step()
+            for p in self._critic_params:
+                p.requires_grad_(True)
 
-        loss_alpha = -(self.log_alpha * (pi_logp.detach() + self.target_entropy)).mean()
-        self.opt_alpha.zero_grad(set_to_none=True)
-        loss_alpha.backward()
-        self.opt_alpha.step()
+            loss_alpha = -(self.log_alpha * (pi_logp.detach() + self.target_entropy)).mean()
+            self.opt_alpha.zero_grad(set_to_none=True)
+            loss_alpha.backward()
+            self.opt_alpha.step()
 
         with torch.no_grad():
             torch._foreach_lerp_(self._target_params, self._critic_params, self.tau)
 
-        return loss_q.detach(), loss_pi.detach(), self.alpha.detach()
+        return loss_q.detach(), (loss_pi.detach() if loss_pi is not None else loss_q.detach()), self.alpha.detach()
 
     def update_sysid(self, ex_buf: ExcitedSysIdBuffer, batch_size: int = 512):
         hist, params = ex_buf.sample(batch_size)
@@ -286,13 +315,15 @@ class ResidualSacAgent:
         loss = loss_invL + 0.5 * loss_fc
         self.opt_sysid.zero_grad(set_to_none=True)
         loss.backward()
+        torch.nn.utils.clip_grad_norm_(self.sysid.parameters(), 10.0)
         self.opt_sysid.step()
         return loss.detach(), loss_invL.detach()
 
     def save(self, path: str):
         torch.save(
             {
-                "version": "v3_lqr_ressac",
+                "version": "v3_lqr_ressac_equivariant",
+                "equivariant": True,
                 "actor_in_dim": 10,
                 "res_max": self.res_max,
                 "actor": self.actor.state_dict(),
