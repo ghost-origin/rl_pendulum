@@ -1,7 +1,8 @@
-"""Render V2 closed-loop IBP-RLS + SAC pendulum control in MuJoCo 3D and export GIFs.
+"""Render LQR + Residual SAC (LQR-ResSAC) closed-loop control in MuJoCo 3D and export GIFs.
 
-Uses default Integration-by-Parts RLS (IBP-RLS) feeding the 7-D Actor, while
-simultaneously displaying excitation-latched Neural SysIdNet on the HUD.
+Uses Frozen Analytical Gain-Scheduled LQR Base + 10-D Residual SAC Actor + online IBP-RLS,
+while simultaneously displaying excitation-latched Neural SysIdNet on the HUD.
+All generated GIFs and preview PNGs are saved strictly inside assets/.
 """
 
 import os
@@ -12,11 +13,15 @@ import imageio.v2 as imageio
 from PIL import Image, ImageDraw, ImageFont
 
 from env_pendulum import InvertedPendulumEnv
-from sac_sysid import RlsSacAgent
+from lqr_base import AnalyticalLQRBase
+from sac_sysid import ResidualSacAgent
 from sysid_analytical import IntegralRLSEstimator
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.environ.get("RL_OUT_DIR", SCRIPT_DIR)
+CKPT_DIR = os.environ.get("RL_CKPT_DIR", SCRIPT_DIR)
+ASSETS_DIR = os.path.join(OUT_DIR, "assets")
+os.makedirs(ASSETS_DIR, exist_ok=True)
 
 
 def build_mjcf(rod_com_L: float) -> str:
@@ -80,7 +85,8 @@ def get_font(size: int):
 
 
 def render_episode_frames(
-    agent: RlsSacAgent,
+    agent: ResidualSacAgent,
+    lqr_base: AnalyticalLQRBase,
     rod_label: str,
     L_true: float,
     init_theta: float = 0.18,
@@ -101,16 +107,23 @@ def render_episode_frames(
     cam.elevation = -14.0
     cam.azimuth = 90.0
 
+    x_ref = 0.0
     env = InvertedPendulumEnv(domain_rand=False, max_steps=int(duration_s / 0.01) + 5, seed=99)
     obs6, hist, _ = env.reset(
         L=L_true, fc=fc, delay_steps=delay_steps, act_gain=1.0,
-        init_theta=init_theta, x_ref=0.0,
+        init_theta=init_theta, x_ref=x_ref,
     )
     rls = IntegralRLSEstimator(dt=env.dt)
     rls.reset(th0=env.prev_thq, thd0=0.0, xd0=0.0)
 
-    font_title = get_font(16)
-    font_body = get_font(13)
+    prev_xd_m = 0.0
+    d_hat = 0.0
+    x_int = 0.0
+    prev_a = 0.0
+    u_base = lqr_base.act_numpy(env.prev_xq - x_ref, 0.0, env.prev_thq, 0.0, 0.0, rls.beta)
+
+    font_title = get_font(15)
+    font_body = get_font(12)
 
     n_steps = int(duration_s / env.dt)
     render_stride = max(1, int(round(1.0 / (fps * env.dt))))
@@ -121,9 +134,18 @@ def render_episode_frames(
 
     for k in range(n_steps):
         invL_rls_norm = (rls.beta - (1.0 / 0.075)) / 8.0
-        actor_in = np.concatenate([obs6, np.array([invL_rls_norm], dtype=np.float32)])
+        actor_in = np.concatenate([
+            obs6,
+            np.array([
+                invL_rls_norm,
+                u_base / env.a_max,
+                float(np.clip(d_hat / 5.0, -2.0, 2.0)),
+                float(np.clip(x_int / 0.08, -2.0, 2.0)),
+            ], dtype=np.float32),
+        ])
         with torch.no_grad():
-            a = float(agent.actor.act_deterministic(torch.as_tensor(actor_in).unsqueeze(0)).item())
+            u_res = float(agent.actor.act_deterministic(torch.as_tensor(actor_in).unsqueeze(0)).item())
+        a = float(np.clip(u_base + u_res, -env.a_max, env.a_max))
         L_nn = env.decode_L(nn_invL)
 
         if k % render_stride == 0:
@@ -135,8 +157,8 @@ def render_episode_frames(
 
             img = Image.fromarray(rgb)
             draw = ImageDraw.Draw(img, "RGBA")
-            draw.rectangle([10, 10, 395, 118], fill=(15, 23, 42, 200), outline=(96, 165, 250, 220), width=1)
-            draw.text((20, 16), f"V2 IBP-RLS + SAC | {rod_label}", fill=(248, 250, 252), font=font_title)
+            draw.rectangle([10, 10, 445, 118], fill=(15, 23, 42, 205), outline=(96, 165, 250, 220), width=1)
+            draw.text((20, 16), f"LQR-ResSAC (IBP-RLS) | {rod_label}", fill=(248, 250, 252), font=font_title)
             draw.text(
                 (20, 42),
                 f"t = {k*env.dt:4.2f} s   theta = {env.state[2]:+6.3f} rad   x = {env.state[0]:+6.3f} m",
@@ -145,7 +167,7 @@ def render_episode_frames(
             )
             draw.text(
                 (20, 64),
-                f"控制加速度 u = {a:+6.2f} m/s^2   初角 {init_theta:+.2f} rad",
+                f"u = {a:+5.2f} (LQR {u_base:+5.2f} + ResSAC {u_res:+5.2f}) m/s^2",
                 fill=(147, 197, 253),
                 font=font_body,
             )
@@ -158,7 +180,20 @@ def render_episode_frames(
             frames.append(np.array(img))
 
         obs6, hist, _, _, _, info = env.step(a)
-        L_rls = rls.update(info["th_meas"], info["thd_meas"], info["xd_meas"], u_cmd=a)
+        xd_m = info["xd_meas"]
+        xq = info["x_meas"]
+        thq = info["th_meas"]
+        thd_m = info["thd_meas"]
+
+        a_meas = (xd_m - prev_xd_m) / env.dt
+        dist_raw = float(np.clip(a_meas - prev_a, -8.0, 8.0))
+        d_hat = 0.75 * d_hat + 0.25 * dist_raw
+        prev_xd_m = xd_m
+        prev_a = a
+        x_int = float(np.clip(0.992 * x_int + (xq - x_ref) * env.dt, -0.15, 0.15))
+
+        L_rls = rls.update(thq, thd_m, xd_m, u_cmd=a)
+        u_base = lqr_base.act_numpy(xq - x_ref, xd_m, thq, thd_m, prev_a, rls.beta)
 
         phi_abs = 0.0
         if len(rls.int_buf) == rls.W and len(rls.thd_buf) == rls.W + 1:
@@ -178,29 +213,31 @@ def render_episode_frames(
 
 
 def main():
-    ckpt_path = os.path.join(OUT_DIR, "sysid_sac_checkpoint.pt")
-    agent = RlsSacAgent(actor_obs_dim=7, hist_dim=48, param_dim=2, a_max=15.0, device="cpu")
+    ckpt_path = os.path.join(CKPT_DIR, "sysid_sac_checkpoint.pt")
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    res_max = float(ckpt.get("res_max", 2.5))
+
+    lqr_base = AnalyticalLQRBase(dt=0.01, a_max=15.0)
+    agent = ResidualSacAgent(actor_obs_dim=10, hist_dim=48, param_dim=4, res_max=res_max, device="cpu")
     agent.load(ckpt_path)
     agent.actor.eval()
     agent.sysid.eval()
 
-    # 1. Rod 1 (shortest rod L=57mm) dedicated showcase GIF + preview PNG
-    f_rod1 = render_episode_frames(agent, "1号短杆 (L=57mm)", L_true=0.057, init_theta=0.18, duration_s=3.0, fps=25)
-    gif_rod1 = os.path.join(OUT_DIR, "rod1_mujoco_control.gif")
+    f_rod1 = render_episode_frames(agent, lqr_base, "1号短杆 (L=57mm)", L_true=0.057, init_theta=0.18, duration_s=3.0, fps=25)
+    gif_rod1 = os.path.join(ASSETS_DIR, "rod1_mujoco_control.gif")
     imageio.mimsave(gif_rod1, f_rod1, fps=25, loop=0)
     print(f"Saved {gif_rod1} ({len(f_rod1)} frames, {os.path.getsize(gif_rod1)//1024} KB)")
 
-    # 2. Rod 2 (L=65mm) primary showcase GIF + preview PNG
-    f_rod2 = render_episode_frames(agent, "2号杆 (L=65mm)", L_true=0.065, init_theta=0.18, duration_s=3.0, fps=25)
-    gif_rod2 = os.path.join(OUT_DIR, "rod2_mujoco_control.gif")
+    f_rod2 = render_episode_frames(agent, lqr_base, "2号杆 (L=65mm)", L_true=0.065, init_theta=0.18, duration_s=3.0, fps=25)
+    gif_rod2 = os.path.join(ASSETS_DIR, "rod2_mujoco_control.gif")
     imageio.mimsave(gif_rod2, f_rod2, fps=25, loop=0)
-    Image.fromarray(f_rod2[6]).save(os.path.join(OUT_DIR, "mujoco_preview_rod2.png"))
+    preview_path = os.path.join(ASSETS_DIR, "mujoco_preview_rod2.png")
+    Image.fromarray(f_rod2[6]).save(preview_path)
     print(f"Saved {gif_rod2} ({len(f_rod2)} frames, {os.path.getsize(gif_rod2)//1024} KB)")
 
-    # 3. Multi-rod generalization GIF: Rod 1 (57mm) -> Rod 2 (65mm) -> Rod 4 (110mm)
-    f_rod4 = render_episode_frames(agent, "4号长杆 (L=110mm)", L_true=0.110, init_theta=-0.18, duration_s=2.6, fps=25)
+    f_rod4 = render_episode_frames(agent, lqr_base, "4号长杆 (L=110mm)", L_true=0.110, init_theta=-0.18, duration_s=2.6, fps=25)
     all_frames = f_rod1[:65] + f_rod2[:65] + f_rod4
-    gif_multi = os.path.join(OUT_DIR, "multi_rod_mujoco_demo.gif")
+    gif_multi = os.path.join(ASSETS_DIR, "multi_rod_mujoco_demo.gif")
     imageio.mimsave(gif_multi, all_frames, fps=25, loop=0)
     print(f"Saved {gif_multi} ({len(all_frames)} frames, {os.path.getsize(gif_multi)//1024} KB)")
 
