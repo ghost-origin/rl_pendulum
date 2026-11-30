@@ -13,6 +13,9 @@ rl_pendulum_demo/
 ├── checkpoints/                               # 冻结检查点、指标 JSON 与 NumPy 权重归档
 │   ├── sac/
 │   └── lqr_ressac/
+├── data/                                      # 控制运行采集数据，按算法独立分目录存储
+│   ├── SAC/                                   # 纯 SAC 实机日志与离线自检 .mat / .csv 数据
+│   └── LQR-ResSAC/                            # LQR-ResSAC 实机日志、残差分解与离线自检数据
 └── src/
     ├── overview.md                            # 本文档：工作区总体架构与学习导航
     ├── sim/                                   # 单杆仿真、分部积分 IBP-RLS、MuJoCo 渲染与三方对比

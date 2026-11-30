@@ -28,8 +28,12 @@ function build_simulink_models()
     };
     sacDir    = fullfile(thisDir, 'Pendulum_PureSAC');
     ressacDir = fullfile(thisDir, 'Pendulum_LQR_ResSAC');
-    for d = {sacDir, ressacDir}
+    dataSacDir    = fullfile(repoDir, 'data', 'SAC');
+    dataResSacDir = fullfile(repoDir, 'data', 'LQR-ResSAC');
+    for d = {sacDir, ressacDir, dataSacDir, dataResSacDir}
         if ~isfolder(d{1}), mkdir(d{1}); end
+    end
+    for d = {sacDir, ressacDir}
         for k = 1:numel(drivers)
             srcFile = fullfile(refDir, drivers{k});
             if isfile(srcFile)
@@ -56,24 +60,30 @@ function build_simulink_models()
     assert(~isempty(derivList), 'Could not find 求导 subsystem inside Exp6');
     derivSrc = derivList{1};
 
-    % Build Model 1: Pure From-Scratch SAC
+    % Build Model 1: Pure From-Scratch SAC (logs into rl_pendulum_demo/data/SAC/)
     build_one_model( ...
         'Pendulum_PureSAC', ...
         sacDir, ...
         fullfile(sacDir, 'rl_controller_pure_sac.m'), ...
         'PureSAC_IBPRLS_Controller', ...
-        'ExperimentalData_PureSAC.mat', ...
+        'SAC', ...
+        '../../../data/SAC/ExperimentalData_PureSAC.mat', ...
+        '../../../data/SAC/ControlLog_PureSAC.mat', ...
+        'sac_log', ...
         false, ...
         plantSrc, derivSrc ...
     );
 
-    % Build Model 2: LQR + Residual SAC
+    % Build Model 2: LQR + Residual SAC (logs into rl_pendulum_demo/data/LQR-ResSAC/)
     build_one_model( ...
         'Pendulum_LQR_ResSAC', ...
         ressacDir, ...
         fullfile(ressacDir, 'rl_controller_lqr_ressac.m'), ...
         'LQR_ResSAC_IBPRLS_Controller', ...
-        'ExperimentalData_LQR_ResSAC.mat', ...
+        'LQR-ResSAC', ...
+        '../../../data/LQR-ResSAC/ExperimentalData_LQR_ResSAC.mat', ...
+        '../../../data/LQR-ResSAC/ControlLog_LQR_ResSAC.mat', ...
+        'ressac_log', ...
         true, ...
         plantSrc, derivSrc ...
     );
@@ -81,7 +91,7 @@ function build_simulink_models()
     fprintf('=== Successfully built and verified both migrated Simulink models! ===\n');
 end
 
-function build_one_model(modelName, outDir, mFilePath, ctrlBlkName, matDataName, hasDecomp, plantSrc, derivSrc)
+function build_one_model(modelName, outDir, mFilePath, ctrlBlkName, dataSubFolder, rawMatPath, logMatPath, logVarName, hasDecomp, plantSrc, derivSrc)
     assert(isfile(mFilePath), 'Controller MATLAB script not found: %s', mFilePath);
     ctrlCode = fileread(mFilePath);
 
@@ -96,6 +106,18 @@ function build_one_model(modelName, outDir, mFilePath, ctrlBlkName, matDataName,
     set_param(modelName, 'FixedStep', '0.01');
     set_param(modelName, 'StopTime', 'inf');
     set_param(modelName, 'SimulationMode', 'normal');
+
+    % Ensure working directory & target data subfolder exist whenever the model loads or runs
+    cbCode = sprintf([ ...
+        'mDir_ = fileparts(which(bdroot)); ', ...
+        'if ~isempty(mDir_), ', ...
+        '  if ~strcmpi(pwd, mDir_), cd(mDir_); end; ', ...
+        '  dDir_ = fullfile(fileparts(fileparts(fileparts(mDir_))), ''data'', ''%s''); ', ...
+        '  if ~isfolder(dDir_), mkdir(dDir_); end; ', ...
+        'end; clear mDir_ dDir_;' ...
+    ], dataSubFolder);
+    set_param(modelName, 'PreLoadFcn', cbCode);
+    set_param(modelName, 'InitFcn', cbCode);
 
     % Top-level: Official Start.mexw64 10 ms multimedia hardware timer -> Selector(1) -> Enabled Subsystem
     add_block('simulink/User-Defined Functions/S-Function', [modelName '/Start_Hardware_Timer'], ...
@@ -120,10 +142,10 @@ function build_one_model(modelName, outDir, mFilePath, ctrlBlkName, matDataName,
     plantDst = [subPath '/被控对象'];
     add_block(plantSrc, plantDst, 'Position', [520, 130, 660, 250]);
 
-    % Update ToFile log filename inside 被控对象 so experiments don't overwrite each other
+    % Redirect official raw-pulse ToFile block inside 被控对象 to rl_pendulum_demo/data/<subfolder>/
     tfBlks = find_system(plantDst, 'BlockType', 'ToFile');
     for k = 1:numel(tfBlks)
-        set_param(tfBlks{k}, 'Filename', matDataName);
+        set_param(tfBlks{k}, 'Filename', rawMatPath);
     end
 
     dxDst  = [subPath '/求导_小车速度'];
@@ -182,6 +204,38 @@ function build_one_model(modelName, outDir, mFilePath, ctrlBlkName, matDataName,
             'Position', [460, 405, 515, 465]);
         add_line(subPath, [ctrlBlkName '/3'], 'LQR基底与残差分解示波器/1', 'autorouting', 'on');
         add_line(subPath, [ctrlBlkName '/4'], 'LQR基底与残差分解示波器/2', 'autorouting', 'on');
+
+        % Full-state physical & control decomposition data logger -> data/LQR-ResSAC/ControlLog_LQR_ResSAC.mat
+        % Matrix rows: [t; x; xd; theta; thetad; acc; L_hat; u_base; u_res]
+        add_block('simulink/Signal Routing/Mux', [subPath '/控制数据打包'], ...
+            'Inputs', '8', 'Position', [845, 315, 855, 475]);
+        add_block('simulink/Sinks/To File', [subPath '/控制数据保存'], ...
+            'Filename', logMatPath, 'MatrixName', logVarName, 'SaveFormat', 'Array', ...
+            'SampleTime', '0.01', 'Position', [895, 370, 1070, 420]);
+        add_line(subPath, '被控对象/1', '控制数据打包/1', 'autorouting', 'on');
+        add_line(subPath, '求导_小车速度/1', '控制数据打包/2', 'autorouting', 'on');
+        add_line(subPath, '被控对象/2', '控制数据打包/3', 'autorouting', 'on');
+        add_line(subPath, '求导_摆杆角速度/1', '控制数据打包/4', 'autorouting', 'on');
+        add_line(subPath, [ctrlBlkName '/1'], '控制数据打包/5', 'autorouting', 'on');
+        add_line(subPath, [ctrlBlkName '/2'], '控制数据打包/6', 'autorouting', 'on');
+        add_line(subPath, [ctrlBlkName '/3'], '控制数据打包/7', 'autorouting', 'on');
+        add_line(subPath, [ctrlBlkName '/4'], '控制数据打包/8', 'autorouting', 'on');
+        add_line(subPath, '控制数据打包/1', '控制数据保存/1', 'autorouting', 'on');
+    else
+        % Full-state physical & control data logger -> data/SAC/ControlLog_PureSAC.mat
+        % Matrix rows: [t; x; xd; theta; thetad; acc; L_hat]
+        add_block('simulink/Signal Routing/Mux', [subPath '/控制数据打包'], ...
+            'Inputs', '6', 'Position', [845, 315, 855, 445]);
+        add_block('simulink/Sinks/To File', [subPath '/控制数据保存'], ...
+            'Filename', logMatPath, 'MatrixName', logVarName, 'SaveFormat', 'Array', ...
+            'SampleTime', '0.01', 'Position', [895, 355, 1070, 405]);
+        add_line(subPath, '被控对象/1', '控制数据打包/1', 'autorouting', 'on');
+        add_line(subPath, '求导_小车速度/1', '控制数据打包/2', 'autorouting', 'on');
+        add_line(subPath, '被控对象/2', '控制数据打包/3', 'autorouting', 'on');
+        add_line(subPath, '求导_摆杆角速度/1', '控制数据打包/4', 'autorouting', 'on');
+        add_line(subPath, [ctrlBlkName '/1'], '控制数据打包/5', 'autorouting', 'on');
+        add_line(subPath, [ctrlBlkName '/2'], '控制数据打包/6', 'autorouting', 'on');
+        add_line(subPath, '控制数据打包/1', '控制数据保存/1', 'autorouting', 'on');
     end
 
     % Save native R2025a model AND export R2017a-compatible model for lab PCs

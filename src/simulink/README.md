@@ -24,9 +24,18 @@ flowchart LR
     DTH --> CTRL
     CTRL -->|"acc (m/s^2)"| HW
     CTRL -->|"L_hat / u_base / u_res"| MON["Scope 示波器 + Display 实时监控"]
+    CTRL -->|"10 ms 全状态记录"| LOG["To File 自动落盘至 data/SAC 或 data/LQR-ResSAC"]
 ```
 
-## 3. 主函数与入口说明
+## 3. 数据自动落盘规则
+
+两套 `.slx` 模型均内置 `PreLoadFcn` 与 `InitFcn` 自动目录校验，并包含两路 `To File` 记录器，运行控制时自动写入对应子目录，详见 [data/README.md](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/data/README.md)：
+
+- **纯 SAC 模型**写入 `rl_pendulum_demo/data/SAC/`：原始脉冲 `ExperimentalData_PureSAC.mat` 与全状态物理量 `ControlLog_PureSAC.mat`。
+- **LQR-ResSAC 模型**写入 `rl_pendulum_demo/data/LQR-ResSAC/`：原始脉冲 `ExperimentalData_LQR_ResSAC.mat` 与含底座残差分解的全状态 `ControlLog_LQR_ResSAC.mat`。
+- 离线自检脚本 `verify_simulink_controllers.m` 同样将四杆 `.mat` 与 `.csv` 轨迹分别存入 `data/SAC/` 与 `data/LQR-ResSAC/`。
+
+## 4. 主函数与入口说明
 
 | 文件 | 入口函数或模型 | 使用方式 |
 | --- | --- | --- |
@@ -35,7 +44,7 @@ flowchart LR
 | `build_simulink_models.m` | 脚本入口 | 重新训练权重后在 MATLAB 执行即可一键重建两套 `.slx` |
 | `verify_simulink_controllers.m` | 脚本入口 | 离线验证两套 MATLAB Function 控制器在 1 至 4 号杆上的闭环性能 |
 
-## 4. 代码学习顺序
+## 5. 代码学习顺序
 
 1. 先核对 `rl_controller_pure_sac.m` 与 `rl_controller_lqr_ressac.m` 的接口签名、持久变量 `persistent` 初始化及 10 ms 离散更新节拍。
 2. 再阅读 `build_simulink_models.m`，理解官方 `Pendulum.slx` 中实验 6 的符号约定为何与本项目完全一致，以及 `被控对象` 与 `求导` 模块是如何无损迁移的。
