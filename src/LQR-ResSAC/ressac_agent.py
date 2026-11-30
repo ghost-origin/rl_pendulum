@@ -13,135 +13,19 @@ Architecture:
   4. Excitation-Gated Neural Benchmark SysIdNet (48 -> 128 -> 64 -> 2, SiLU).
 """
 
+import os
+import sys
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# Reflection symmetry mask on 10-D actor_obs:
-# [x_err, xd, sin(th), cos(th)-1, thd, prev_a, invL_rls, u_base, d_hat, x_int]
-# Odd dims flip sign (-1); even dims (cos(th)-1, invL_rls) stay invariant (+1).
-SYM_MASK_10D = (-1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, -1.0, -1.0)
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_GPU_DIR = os.path.join(_SRC_DIR, "gpu_infra")
+if _GPU_DIR not in sys.path:
+    sys.path.insert(0, _GPU_DIR)
 
-
-class GpuReplayBuffer:
-    def __init__(self, capacity: int, actor_obs_dim: int, param_dim: int, device: torch.device):
-        self.capacity = capacity
-        self.device = device
-        self.ptr = 0
-        self.size = 0
-        self.obs = torch.zeros((capacity, actor_obs_dim), dtype=torch.float32, device=device)
-        self.next_obs = torch.zeros((capacity, actor_obs_dim), dtype=torch.float32, device=device)
-        self.params = torch.zeros((capacity, param_dim), dtype=torch.float32, device=device)
-        self.act = torch.zeros((capacity, 1), dtype=torch.float32, device=device)
-        self.rew = torch.zeros((capacity, 1), dtype=torch.float32, device=device)
-        self.done = torch.zeros((capacity, 1), dtype=torch.float32, device=device)
-        self.sym_mask = torch.tensor(SYM_MASK_10D, dtype=torch.float32, device=device).view(1, actor_obs_dim)
-
-    @torch.no_grad()
-    def add_batch(self, obs, params, act, rew, next_obs, failed):
-        n = obs.shape[0]
-        end = self.ptr + n
-        if end <= self.capacity:
-            sl = slice(self.ptr, end)
-            self.obs[sl] = obs
-            self.params[sl] = params
-            self.act[sl] = act.view(n, 1)
-            self.rew[sl] = rew.view(n, 1)
-            self.next_obs[sl] = next_obs
-            self.done[sl] = failed.float().view(n, 1)
-        else:
-            k1 = self.capacity - self.ptr
-            k2 = n - k1
-            self.obs[self.ptr:] = obs[:k1]
-            self.params[self.ptr:] = params[:k1]
-            self.act[self.ptr:] = act[:k1].view(k1, 1)
-            self.rew[self.ptr:] = rew[:k1].view(k1, 1)
-            self.next_obs[self.ptr:] = next_obs[:k1]
-            self.done[self.ptr:] = failed[:k1].float().view(k1, 1)
-            self.obs[:k2] = obs[k1:]
-            self.params[:k2] = params[k1:]
-            self.act[:k2] = act[k1:].view(k2, 1)
-            self.rew[:k2] = rew[k1:].view(k2, 1)
-            self.next_obs[:k2] = next_obs[k1:]
-            self.done[:k2] = failed[k1:].float().view(k2, 1)
-        self.ptr = end % self.capacity
-        self.size = min(self.size + n, self.capacity)
-
-    @torch.no_grad()
-    def add_batch_mirrored(self, obs, params, act, rew, next_obs, failed):
-        """Push both original and physically mirrored transitions into replay buffer."""
-        self.add_batch(obs, params, act, rew, next_obs, failed)
-        self.add_batch(obs * self.sym_mask, params, -act, rew, next_obs * self.sym_mask, failed)
-
-    def sample(self, batch_size: int):
-        idx = torch.randint(0, self.size, (batch_size,), device=self.device)
-        return (
-            self.obs[idx],
-            self.params[idx],
-            self.act[idx],
-            self.rew[idx],
-            self.next_obs[idx],
-            self.done[idx],
-        )
-
-
-class ExcitedSysIdBuffer:
-    def __init__(self, capacity: int, hist_dim: int, param_dim: int, device: torch.device):
-        self.capacity = capacity
-        self.device = device
-        self.ptr = 0
-        self.size = 0
-        self.hist = torch.zeros((capacity, hist_dim), dtype=torch.float32, device=device)
-        self.params = torch.zeros((capacity, param_dim), dtype=torch.float32, device=device)
-
-    @torch.no_grad()
-    def add_masked(self, flat_hist: torch.Tensor, params2: torch.Tensor, mask: torch.Tensor):
-        idx = torch.nonzero(mask, as_tuple=False).squeeze(-1)
-        n = idx.numel()
-        if n == 0:
-            return
-        h_sel = flat_hist[idx]
-        p_sel = params2[idx]
-        if n >= self.capacity:
-            self.hist[:] = h_sel[-self.capacity:]
-            self.params[:] = p_sel[-self.capacity:]
-            self.ptr = 0
-            self.size = self.capacity
-            return
-        end = self.ptr + n
-        if end <= self.capacity:
-            self.hist[self.ptr:end] = h_sel
-            self.params[self.ptr:end] = p_sel
-        else:
-            k1 = self.capacity - self.ptr
-            k2 = n - k1
-            self.hist[self.ptr:] = h_sel[:k1]
-            self.params[self.ptr:] = p_sel[:k1]
-            self.hist[:k2] = h_sel[k1:]
-            self.params[:k2] = p_sel[k1:]
-        self.ptr = end % self.capacity
-        self.size = min(self.size + n, self.capacity)
-
-    def sample(self, batch_size: int):
-        idx = torch.randint(0, self.size, (batch_size,), device=self.device)
-        return self.hist[idx], self.params[idx]
-
-
-class SysIdNet(nn.Module):
-    def __init__(self, hist_dim: int = 48, param_dim: int = 2):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(hist_dim, 128),
-            nn.LayerNorm(128),
-            nn.SiLU(),
-            nn.Linear(128, 64),
-            nn.LayerNorm(64),
-            nn.SiLU(),
-            nn.Linear(64, param_dim),
-        )
-
-    def forward(self, hist: torch.Tensor) -> torch.Tensor:
-        return self.net(hist)
+from gpu_buffers import GpuReplayBuffer, ExcitedSysIdBuffer, SYM_MASK_10D
+from sysid_net import SysIdNet
 
 
 class ResidualGaussianActor(nn.Module):

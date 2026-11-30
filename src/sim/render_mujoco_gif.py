@@ -6,20 +6,28 @@ All generated GIFs and preview PNGs are saved strictly inside assets/.
 """
 
 import os
+import sys
 import numpy as np
 import torch
 import mujoco
 import imageio.v2 as imageio
 from PIL import Image, ImageDraw, ImageFont
 
+_SIM_DIR = os.path.dirname(os.path.abspath(__file__))
+_SRC_DIR = os.path.dirname(_SIM_DIR)
+_ROOT_DIR = os.path.dirname(_SRC_DIR)
+for _sub in ("sim", "LQR-ResSAC", "SAC", "gpu_infra"):
+    _p = os.path.join(_SRC_DIR, _sub)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from env_pendulum import InvertedPendulumEnv
 from lqr_base import AnalyticalLQRBase
-from sac_sysid import ResidualSacAgent
+from ressac_agent import ResidualSacAgent
 from sysid_analytical import IntegralRLSEstimator
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-OUT_DIR = os.environ.get("RL_OUT_DIR", SCRIPT_DIR)
-CKPT_DIR = os.environ.get("RL_CKPT_DIR", SCRIPT_DIR)
+OUT_DIR = os.environ.get("RL_OUT_DIR", _ROOT_DIR)
+CKPT_DIR = os.environ.get("RL_CKPT_DIR", os.path.join(_ROOT_DIR, "checkpoints", "lqr_ressac"))
 ASSETS_DIR = os.path.join(OUT_DIR, "assets")
 os.makedirs(ASSETS_DIR, exist_ok=True)
 

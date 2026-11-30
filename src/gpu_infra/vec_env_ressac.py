@@ -8,7 +8,16 @@ Runs N (default 64) parallel pendulums on CUDA with:
   - 1-2 step UDP delay, Coulomb friction [0, 0.45], gain [0.88, 1.12], 4000-ppr encoder
 """
 
+import os
+import sys
 import torch
+
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _sub in ("LQR-ResSAC", "sim", "gpu_infra"):
+    _p = os.path.join(_SRC_DIR, _sub)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from lqr_base import AnalyticalLQRBase
 
 

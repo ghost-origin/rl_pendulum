@@ -8,15 +8,24 @@ and verifies numerical equivalence against PyTorch + NumPy (< 1e-5 max diff).
 """
 
 import os
+import sys
 import numpy as np
 import torch
 
-from lqr_base import AnalyticalLQRBase
-from sac_sysid import ResidualSacAgent
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+_SRC_DIR = os.path.dirname(_THIS_DIR)
+_ROOT_DIR = os.path.dirname(_SRC_DIR)
+for _sub in ("LQR-ResSAC", "gpu_infra"):
+    _p = os.path.join(_SRC_DIR, _sub)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-OUT_DIR = os.environ.get("RL_OUT_DIR", SCRIPT_DIR)
-CKPT_DIR = os.environ.get("RL_CKPT_DIR", SCRIPT_DIR)
+from lqr_base import AnalyticalLQRBase
+from ressac_agent import ResidualSacAgent
+
+CKPT_DIR = os.environ.get("RL_CKPT_DIR", os.path.join(_ROOT_DIR, "checkpoints", "lqr_ressac"))
+OUT_DIR = os.environ.get("RL_OUT_DIR", os.path.join(_ROOT_DIR, "src", "simulink", "Pendulum_LQR_ResSAC"))
+NPZ_DIR = os.environ.get("RL_NPZ_DIR", CKPT_DIR)
 
 
 def mat_to_matlab_str(arr: np.ndarray) -> str:
@@ -56,8 +65,9 @@ def main():
         "invL_center": np.array(invL_center, dtype=np.float32),
         "invL_scale": np.array(invL_scale, dtype=np.float32),
     }
+    os.makedirs(NPZ_DIR, exist_ok=True)
     os.makedirs(OUT_DIR, exist_ok=True)
-    np.savez(os.path.join(OUT_DIR, "rl_policy_weights.npz"), **weights)
+    np.savez(os.path.join(NPZ_DIR, "rl_policy_weights.npz"), **weights)
 
     # Verify pure-matrix 10-D Residual Actor + Analytical Base LQR match PyTorch to < 1e-5
     rng = np.random.default_rng(0)
@@ -89,7 +99,7 @@ def main():
     assert max_total_err < 1e-5, f"Total export mismatch: {max_total_err}"
 
     lines = [
-        "function [acc, L_hat, u_base, u_res] = rl_controller_simulink(x, xd, theta, thetad, x_ref)",
+        "function [acc, L_hat, u_base, u_res] = rl_controller_lqr_ressac(x, xd, theta, thetad, x_ref)",
         "% Zero-dependency Simulink MATLAB Function for LQR + Residual SAC (LQR-ResSAC)",
         "% Pipeline: IBP-RLS -> Gain-Scheduled Delay-LQR Base -> Causal d_hat/x_int -> 10-D Residual Actor",
         "% Inputs : x (m), xd (m/s), theta (rad, upright=0), thetad (rad/s), x_ref (m)",
@@ -186,7 +196,7 @@ def main():
         "end",
     ]
 
-    m_path = os.path.join(OUT_DIR, "rl_controller_simulink.m")
+    m_path = os.path.join(OUT_DIR, "rl_controller_lqr_ressac.m")
     with open(m_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print(f"Exported LQR-ResSAC Simulink MATLAB Function to: {m_path} ({os.path.getsize(m_path)} bytes)")

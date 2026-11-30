@@ -1,0 +1,72 @@
+// The following ifdef block is the standard way of creating macros which make exporting 
+// from a DLL simpler. All files within this DLL are compiled with the TOUCHBOARD_EXPORTS
+// symbol defined on the command line. this symbol should not be defined on any project
+// that uses this DLL. This way any other project whose source files include this file see 
+// TOUCHBOARD_API functions as being imported from a DLL, wheras this DLL sees symbols
+// defined with this macro as being exported.
+#ifdef GZNETMOTION_EXPORTS
+#define GZNETMOTION_API __declspec(dllexport)
+#else
+#define GZNETMOTION_API __declspec(dllimport)
+#endif
+
+#ifdef __cplusplus
+extern "C"
+{
+#endif
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+//功能：打开运动控制器
+//参数：
+//		ipaddr:  IP地址，如"192.168.1.100"
+//		ipPort:  IP端口号，如10000
+//返回值：
+//		 true：成功
+//		 false: 失败
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+ GZNETMOTION_API bool Open_Motion_Controller(char *ipaddr,unsigned long ipPort);
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+//功能：关闭运动控制器
+//参数：
+//		ipaddr:  IP地址，如"192.168.1.100"
+//		ipPort:  IP端口号，如10000
+//返回值：
+//		 true：成功
+//		false: 失败
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+ GZNETMOTION_API bool Close_Motion_Controller(void);
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+//功能：读取四路编码器的脉冲计数:1为电机编码器值,2为摆杆编码器值
+//参数：
+//		*pulse1: 第一路编码器值
+//		*pulse2: 第二路编码器值
+//		*pulse3: 第三路编码器值
+//		*pulse4: 第四路编码器值
+//返回值：
+//		 true：成功
+//		 false: 失败
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+//读取两路编码器的脉冲计数:1为电机编码器值,2为摆杆编码器值
+ GZNETMOTION_API bool Read_Encoder(long *pulse1,long *pulse2,long *pulse3,long *pulse4);
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+//功能：将制定的命令字符串发送到端口
+//参数：
+//		*szCommand:  命令字符串，如"GZ000V1OO\r\n" 发送V100命令至COM1
+//返回值：
+//		 true：成功
+//		 false: 失败
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+//将制定的命令字符串发送到端口
+ GZNETMOTION_API bool Send_COM_String(char *szCommand);
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+//功能：将四路编码器的脉冲计数清零
+//参数：无
+//返回值：
+//		 true：成功
+//		 false: 失败
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+ GZNETMOTION_API bool Zero_Encoder(void);
+ 
+#ifdef __cplusplus
+}
+#endif

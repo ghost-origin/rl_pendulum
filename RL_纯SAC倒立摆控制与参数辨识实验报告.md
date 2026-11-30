@@ -19,7 +19,7 @@
 
 $$\ddot{x} = u_{\text{eff}}, \qquad \ddot{\theta} = \frac{3g}{4L}\sin\theta + \frac{3}{4L}u_{\text{eff}}\cos\theta$$
 
-在 CUDA 并行环境与单杆评测环境 [env_pendulum.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/env_pendulum.py) 中，每个 10 ms 控制步内执行 5 步四阶龙格库塔积分，子步长 2 ms，域随机化范围贴合真实硬件：
+在 CUDA 并行环境与单杆评测环境 [env_pendulum.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/sim/env_pendulum.py) 中，每个 10 ms 控制步内执行 5 步四阶龙格库塔积分，子步长 2 ms，域随机化范围贴合真实硬件：
 
 | 物理或硬件约束项 | 训练随机化范围或固定参数 | 对应硬件物理来源 |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ $$r_t = 1.5 - \operatorname{clip}(c_t,\ 0.0,\ 1.4)$$
 
 ### 3.1 无延迟无摩擦偏置的分部积分 IBP-RLS
 
-在 [sysid_analytical.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/sysid_analytical.py) 中，以实测小车速度 $\dot{x}$ 替代指令加速度 $u_{\text{cmd}}$，对 $\int_{t_{k-W}}^{t_k} \ddot{x}\cos\theta\,d\tau$ 执行一次分部积分，同时消去二阶导数 $\ddot{\theta}$ 与 $\ddot{x}$：
+在 [sysid_analytical.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/sim/sysid_analytical.py) 中，以实测小车速度 $\dot{x}$ 替代指令加速度 $u_{\text{cmd}}$，对 $\int_{t_{k-W}}^{t_k} \ddot{x}\cos\theta\,d\tau$ 执行一次分部积分，同时消去二阶导数 $\ddot{\theta}$ 与 $\ddot{x}$：
 
 $$\int_{t_{k-W}}^{t_k} \ddot{x}\cos\theta\,d\tau = \Bigl[\dot{x}\cos\theta\Bigr]_{t_{k-W}}^{t_k} + \int_{t_{k-W}}^{t_k} \dot{x}\dot{\theta}\sin\theta\,d\tau$$
 

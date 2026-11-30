@@ -23,7 +23,7 @@ $$\ddot{x} = u_{\text{eff}}, \qquad \ddot{\theta} = \frac{3g}{4L}\sin\theta + \f
 
 $$u_{\text{eff}} = \mathrm{clip}(k_{\text{gain}} u_{\text{applied}},\ -15,\ +15) - f_c \tanh\left(\frac{\dot{x}}{0.02}\right)$$
 
-在全显存 CUDA 并行环境 [vec_env_gpu.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/vec_env_gpu.py) 与单杆评测环境 [env_pendulum.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/env_pendulum.py) 中，每个 10 ms 控制步内均采用 5 步四阶龙格库塔积分，子步长 2 ms，域随机化范围严格贴合实验台硬件特性：
+在全显存 CUDA 并行环境 [vec_env_ressac.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/gpu_infra/vec_env_ressac.py) 与单杆评测环境 [env_pendulum.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/sim/env_pendulum.py) 中，每个 10 ms 控制步内均采用 5 步四阶龙格库塔积分，子步长 2 ms，域随机化范围严格贴合实验台硬件特性：
 
 | 物理或硬件约束项 | 仿真配置与随机化范围 | 对应真实硬件来源 |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ $$u_{\text{eff}} = \mathrm{clip}(k_{\text{gain}} u_{\text{applied}},\ -15,\ +15)
 
 ### 2.2 默认无偏解析辨识器 IBP-RLS
 
-在未知执行器延迟、强库仑摩擦和增益偏差下，若回归量直接带入控制指令 $u_{\text{cmd}}$，则 $u_{\text{eff}} \neq u_{\text{cmd}}$ 会造成 15 至 19 mm 的系统性杆长偏置。[sysid_analytical.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/sysid_analytical.py) 改用实测小车速度 $\dot{x}$ 对 $\int_{t_{k-W}}^{t_k} \ddot{x}\cos\theta\,d\tau$ 执行一次分部积分，同时消去二阶导数 $\ddot{\theta}$ 与 $\ddot{x}$：
+在未知执行器延迟、强库仑摩擦和增益偏差下，若回归量直接带入控制指令 $u_{\text{cmd}}$，则 $u_{\text{eff}} \neq u_{\text{cmd}}$ 会造成 15 至 19 mm 的系统性杆长偏置。[sysid_analytical.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/sim/sysid_analytical.py) 改用实测小车速度 $\dot{x}$ 对 $\int_{t_{k-W}}^{t_k} \ddot{x}\cos\theta\,d\tau$ 执行一次分部积分，同时消去二阶导数 $\ddot{\theta}$ 与 $\ddot{x}$：
 
 $$\int_{t_{k-W}}^{t_k} \ddot{x}\cos\theta\,d\tau = \Bigl[\dot{x}\cos\theta\Bigr]_{t_{k-W}}^{t_k} + \int_{t_{k-W}}^{t_k} \dot{x}\dot{\theta}\sin\theta\,d\tau$$
 
@@ -54,7 +54,7 @@ $$y_k = \dot{\theta}(t_k) - \dot{\theta}(t_{k-W}), \qquad \phi_k = \frac{3}{4}\l
 
 ### 3.1 冻结解析时滞增广 LQR 基底
 
-在 [lqr_base.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/lqr_base.py) 中，以含 1 步通信延迟的 5 维增广状态 $s_{\text{aug}} = [x - x_{\text{ref}},\ \dot{x},\ \theta,\ \dot{\theta},\ u_{t-1}]^T$ 构造精确离散模型，取工程平滑权重 $Q = \mathrm{diag}(260,\ 45,\ 900,\ 14,\ 0.2)$、控制代价 $R_u = 8.0$ 与增量平滑代价 $R_{\Delta u} = 2.0$，在 $\beta = 1/L \in [8.0,\ 22.22]\ \text{m}^{-1}$ 的 80 个网格点上用纯 NumPy 迭代求解离散代数黎卡提方程，再对 5 个反馈增益分别拟合关于归一化杆长倒数 $\tilde{\beta}$ 的三次多项式：
+在 [lqr_base.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/LQR-ResSAC/lqr_base.py) 中，以含 1 步通信延迟的 5 维增广状态 $s_{\text{aug}} = [x - x_{\text{ref}},\ \dot{x},\ \theta,\ \dot{\theta},\ u_{t-1}]^T$ 构造精确离散模型，取工程平滑权重 $Q = \mathrm{diag}(260,\ 45,\ 900,\ 14,\ 0.2)$、控制代价 $R_u = 8.0$ 与增量平滑代价 $R_{\Delta u} = 2.0$，在 $\beta = 1/L \in [8.0,\ 22.22]\ \text{m}^{-1}$ 的 80 个网格点上用纯 NumPy 迭代求解离散代数黎卡提方程，再对 5 个反馈增益分别拟合关于归一化杆长倒数 $\tilde{\beta}$ 的三次多项式：
 
 $$K_j(\tilde{\beta}) = c_{j0} + c_{j1}\tilde{\beta} + c_{j2}\tilde{\beta}^2 + c_{j3}\tilde{\beta}^3, \qquad j = 1,\dots,5$$
 
@@ -62,12 +62,12 @@ $$K_j(\tilde{\beta}) = c_{j0} + c_{j1}\tilde{\beta} + c_{j2}\tilde{\beta}^2 + c_
 
 ### 3.2 因果扰动观测、位置积分与 10 维残差 Actor
 
-纯状态反馈 LQR 的固有短板在于缺乏非线性库仑摩擦补偿与积分消除静差能力。当导轨存在 $f_c = 0.40\ \text{m/s}^2$ 库仑摩擦时，小车容易停滞于约 62 至 124 mm 的死区位置。为此，[vec_env_gpu.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/vec_env_gpu.py) 仅利用真实传感器可测信号构造两项因果状态：
+纯状态反馈 LQR 的固有短板在于缺乏非线性库仑摩擦补偿与积分消除静差能力。当导轨存在 $f_c = 0.40\ \text{m/s}^2$ 库仑摩擦时，小车容易停滞于约 62 至 124 mm 的死区位置。为此，[vec_env_ressac.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/gpu_infra/vec_env_ressac.py) 仅利用真实传感器可测信号构造两项因果状态：
 
 1. **因果扰动观测器 $\hat{d}_t$**：利用实测加速度 $a_{\text{meas},t} = (\dot{x}_{m,t} - \dot{x}_{m,t-1}) / T_s$ 与 1 步延迟对应指令 $u_{t-2}$ 的差值做指数平滑滤波，实时感知库仑摩擦、增益失配与额外延迟扰动。
 2. **带泄放小车位置积分 $x_{\text{int},t}$**：按 $x_{\text{int},t} = \mathrm{clip}(0.992\,x_{\text{int},t-1} + (x_{q,t} - x_{\text{ref}})T_s,\ -0.15,\ 0.15)$ 递推，为残差策略提供突破静摩擦死区所需的缓慢积分驱动信号。
 
-在 [sac_sysid.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/sac_sysid.py) 中，残差策略网络 `ResidualGaussianActor` 采用紧凑的单次前向 `10 -> 64 -> 64 -> 1` 全连接 `tanh` 结构，输入 10 维完全因果向量：
+在 [ressac_agent.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/LQR-ResSAC/ressac_agent.py) 中，残差策略网络 `ResidualGaussianActor` 采用紧凑的单次前向 `10 -> 64 -> 64 -> 1` 全连接 `tanh` 结构，输入 10 维完全因果向量：
 
 $$a_{\text{in},t} = \left[\frac{x - x_{\text{ref}}}{0.20},\ \frac{\dot{x}}{1.0},\ \sin\theta,\ \cos\theta - 1,\ \frac{\dot{\theta}}{5.0},\ \frac{u_{t-1}}{15.0},\ \tilde{\beta}_{\text{RLS}},\ \frac{u_{\text{base},t}}{15.0},\ \frac{\hat{d}_t}{5.0},\ \frac{x_{\text{int},t}}{0.08}\right]$$
 
@@ -102,7 +102,7 @@ flowchart LR
 
 ## 4. 迭代探索、故障诊断与对称镜像增强机理
 
-在 [train_and_eval.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/train_and_eval.py) 的多轮独立完整重训中，我们严格遵循出错先提交存档、另开探索分支重训而不做后训练修补的工程规范，完整记录了从首轮失稳到最终突破的演化路径：
+在 [train_ressac.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/LQR-ResSAC/train_ressac.py) 的多轮独立完整重训中，我们严格遵循出错先提交存档、另开探索分支重训而不做后训练修补的工程规范，完整记录了从首轮失稳到最终突破的演化路径：
 
 | 迭代版本与分支提交 | 核心策略配置 | 最佳轮次与早停轮次 | 16 组对称评测回报 | 稳态偏移均值 `ss_x_abs` | 稳态摆角均值 `ss_th` | 四杆随机成功率 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -124,7 +124,7 @@ flowchart LR
 
 ## 5. 纯解析 Base LQR 与 LQR-ResSAC 头对头消融对比
 
-使用最终合并检查点 [sysid_sac_checkpoint.pt](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/sysid_sac_checkpoint.pt)，在完全相同的 25 组随机测试种子、标称 10 ms 工况与严苛 20 ms 延迟叠加 `0.40 m/s^2` 库仑摩擦及 `0.90` 增益工况下，对纯解析 Base LQR 与 `LQR-ResSAC` 进行头对头评测，完整数据来自 [metrics_summary.json](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/metrics_summary.json)：
+使用最终合并检查点 [sysid_sac_checkpoint.pt](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/checkpoints/lqr_ressac/sysid_sac_checkpoint.pt)，在完全相同的 25 组随机测试种子、标称 10 ms 工况与严苛 20 ms 延迟叠加 `0.40 m/s^2` 库仑摩擦及 `0.90` 增益工况下，对纯解析 Base LQR 与 `LQR-ResSAC` 进行头对头评测，完整数据来自 [metrics_summary.json](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/checkpoints/lqr_ressac/metrics_summary.json)：
 
 | 摆杆与真实杆长 | 25 组随机成功率 | 25 组随机回报 Base / ResSAC | 25 组稳态偏移 `ss_x_abs` Base / ResSAC | 标称 `+0.18 rad` 调节时间 $t_s$ Base / ResSAC | 严苛 20 ms 调节时间 $t_s$ Base / ResSAC | 严苛 20 ms 稳态偏移 `ss_x_abs` Base / ResSAC | 严苛 20 ms 末段摆角 `ss_th` Base / ResSAC |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -143,7 +143,7 @@ flowchart LR
 
 ![LQR-ResSAC 在 1~4 号摆杆上的标称闭环控制曲线](assets/multi_rod_eval.png)
 
-在 MuJoCo 3D 渲染方面，通过 [render_mujoco_gif.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/render_mujoco_gif.py) 在 `assets/` 目录下统一生成了 1 号短杆控制动图 [rod1_mujoco_control.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/rod1_mujoco_control.gif)、2 号杆动图 [rod2_mujoco_control.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/rod2_mujoco_control.gif) 与 1、2、4 号杆串联展示动图 [multi_rod_mujoco_demo.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/multi_rod_mujoco_demo.gif)，仪表板实时显示总控制量、LQR 基底与 ResSAC 残差分解以及双路杆长估计值。
+在 MuJoCo 3D 渲染方面，通过 [render_mujoco_gif.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/sim/render_mujoco_gif.py) 在 `assets/` 目录下统一生成了 1 号短杆控制动图 [rod1_mujoco_control.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/rod1_mujoco_control.gif)、2 号杆动图 [rod2_mujoco_control.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/rod2_mujoco_control.gif) 与 1、2、4 号杆串联展示动图 [multi_rod_mujoco_demo.gif](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/assets/multi_rod_mujoco_demo.gif)，仪表板实时显示总控制量、LQR 基底与 ResSAC 残差分解以及双路杆长估计值。
 
 ![LQR-ResSAC MuJoCo 3D 渲染预览图 2 号杆](assets/mujoco_preview_rod2.png)
 
@@ -176,7 +176,7 @@ flowchart LR
 
 ### 7.2 零工具箱 Simulink 代码导出与数值一致性验证
 
-运行 [export_simulink.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/export_simulink.py) 将 IBP-RLS、5x4 三次多项式 Base LQR、含 1 步时滞对齐 `prev_a2` 的因果扰动观测器、泄放积分器与 10 维单次前向残差 Actor 完整打包为独立 MATLAB 函数 [rl_controller_simulink.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/rl_controller_simulink.m) 及权重归档 [rl_policy_weights.npz](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/rl_policy_weights.npz)。
+运行 [export_ressac_simulink.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/LQR-ResSAC/export_ressac_simulink.py) 将 IBP-RLS、5x4 三次多项式 Base LQR、含 1 步时滞对齐 `prev_a2` 的因果扰动观测器、泄放积分器与 10 维单次前向残差 Actor 完整打包为独立 MATLAB 函数 [rl_controller_lqr_ressac.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/Pendulum_LQR_ResSAC/rl_controller_lqr_ressac.m) 及权重归档 [rl_policy_weights.npz](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/checkpoints/lqr_ressac/rl_policy_weights.npz)。
 
 实测 50 组随机状态与随机杆长验证结果如下：
 - 10 维残差 Actor 纯矩阵推理与 PyTorch 前向最大误差：**`2.384e-07`**；

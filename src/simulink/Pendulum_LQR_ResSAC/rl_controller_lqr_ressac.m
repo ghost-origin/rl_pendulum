@@ -1,4 +1,4 @@
-function [acc, L_hat, u_base, u_res] = rl_controller_simulink(x, xd, theta, thetad, x_ref)
+function [acc, L_hat, u_base, u_res] = rl_controller_lqr_ressac(x, xd, theta, thetad, x_ref)
 % Zero-dependency Simulink MATLAB Function for LQR + Residual SAC (LQR-ResSAC)
 % Pipeline: IBP-RLS -> Gain-Scheduled Delay-LQR Base -> Causal d_hat/x_int -> 10-D Residual Actor
 % Inputs : x (m), xd (m/s), theta (rad, upright=0), thetad (rad/s), x_ref (m)

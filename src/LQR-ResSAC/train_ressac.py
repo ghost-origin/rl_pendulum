@@ -12,6 +12,7 @@ Strict Zero-Cheat Residual RL Design:
 
 import json
 import os
+import sys
 import time
 import numpy as np
 import torch
@@ -19,17 +20,25 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+_SRC_DIR = os.path.dirname(_THIS_DIR)
+_ROOT_DIR = os.path.dirname(_SRC_DIR)
+for _sub in ("sim", "gpu_infra", "LQR-ResSAC"):
+    _p = os.path.join(_SRC_DIR, _sub)
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from env_pendulum import InvertedPendulumEnv
 from lqr_base import AnalyticalLQRBase
-from vec_env_gpu import VecResidualPendulumGPU
-from sac_sysid import ResidualSacAgent, GpuReplayBuffer, ExcitedSysIdBuffer
+from vec_env_ressac import VecResidualPendulumGPU
+from ressac_agent import ResidualSacAgent, GpuReplayBuffer, ExcitedSysIdBuffer
 from sysid_analytical import IntegralRLSEstimator
 
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-OUT_DIR = os.environ.get("RL_OUT_DIR", os.path.dirname(os.path.abspath(__file__)))
-ASSETS_DIR = os.path.join(OUT_DIR, "assets")
+OUT_DIR = os.environ.get("RL_OUT_DIR", os.path.join(_ROOT_DIR, "checkpoints", "lqr_ressac"))
+ASSETS_DIR = os.environ.get("RL_ASSETS_DIR", os.path.join(_ROOT_DIR, "assets"))
 os.makedirs(OUT_DIR, exist_ok=True)
 os.makedirs(ASSETS_DIR, exist_ok=True)
 
