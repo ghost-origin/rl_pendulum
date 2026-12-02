@@ -1,4 +1,7 @@
 __pycache__/
 *.pyc
+slprj/
+*.slxc
+*.autosave
 *.pyo
 .DS_Store

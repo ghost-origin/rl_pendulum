@@ -1,0 +1,58 @@
+{
+  "rods": {
+    "1号杆": {
+      "L_mm": 57.0,
+      "sr_pct": 100.0,
+      "mean_max_x_mm": 101.04,
+      "mean_ss_x_abs_mm": 91.09,
+      "mean_ss_u_std": 0.682,
+      "real_nom_ok": true,
+      "real_harsh_ok": true,
+      "real_nom_u_max": 7.72
+    },
+    "2号杆": {
+      "L_mm": 65.0,
+      "sr_pct": 100.0,
+      "mean_max_x_mm": 107.61,
+      "mean_ss_x_abs_mm": 93.36,
+      "mean_ss_u_std": 0.819,
+      "real_nom_ok": true,
+      "real_harsh_ok": true,
+      "real_nom_u_max": 7.47
+    },
+    "3号杆": {
+      "L_mm": 89.0,
+      "sr_pct": 84.0,
+      "mean_max_x_mm": 145.48,
+      "mean_ss_x_abs_mm": 139.88,
+      "mean_ss_u_std": 0.76,
+      "real_nom_ok": true,
+      "real_harsh_ok": true,
+      "real_nom_u_max": 7.47
+    },
+    "4号杆": {
+      "L_mm": 110.0,
+      "sr_pct": 84.0,
+      "mean_max_x_mm": 145.25,
+      "mean_ss_x_abs_mm": 140.01,
+      "mean_ss_u_std": 0.729,
+      "real_nom_ok": true,
+      "real_harsh_ok": true,
+      "real_nom_u_max": 7.47
+    }
+  },
+  "_meta": {
+    "branch": "sac-sim2real-v2",
+    "actor_in_dim": 8,
+    "param_dim": 8,
+    "a_max": 10.0,
+    "double_lpf": false,
+    "final_iter": 4500,
+    "best_iter": 3000,
+    "early_stopped": true,
+    "best_eval16_ret": 410.61,
+    "best_eval16_pass": 16,
+    "train_seconds": 704.9,
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU"
+  }
+}

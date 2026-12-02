@@ -10,11 +10,19 @@ Contains:
 import torch
 
 SYM_MASK_7D = (-1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0)
+SYM_MASK_8D = (-1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0)
 SYM_MASK_10D = (-1.0, -1.0, -1.0, 1.0, -1.0, -1.0, 1.0, -1.0, -1.0, -1.0)
 
 
 class GpuReplayBuffer:
-    def __init__(self, capacity: int, actor_obs_dim: int, param_dim: int, device: torch.device):
+    def __init__(
+        self,
+        capacity: int,
+        actor_obs_dim: int,
+        param_dim: int,
+        device: torch.device,
+        param_sym_mask: tuple | None = None,
+    ):
         self.capacity = capacity
         self.device = device
         self.ptr = 0
@@ -28,11 +36,15 @@ class GpuReplayBuffer:
 
         if actor_obs_dim == 10:
             mask = SYM_MASK_10D
+        elif actor_obs_dim == 8:
+            mask = SYM_MASK_8D
         elif actor_obs_dim == 7:
             mask = SYM_MASK_7D
         else:
             mask = tuple([1.0] * actor_obs_dim)
         self.sym_mask = torch.tensor(mask, dtype=torch.float32, device=device).view(1, actor_obs_dim)
+        p_mask = param_sym_mask if param_sym_mask is not None else tuple([1.0] * param_dim)
+        self.param_sym_mask = torch.tensor(p_mask, dtype=torch.float32, device=device).view(1, param_dim)
 
     @torch.no_grad()
     def add_batch(self, obs, params, act, rew, next_obs, failed):
@@ -68,7 +80,14 @@ class GpuReplayBuffer:
     def add_batch_mirrored(self, obs, params, act, rew, next_obs, failed):
         """Push both original and Z2 reflection-mirrored transitions into replay buffer."""
         self.add_batch(obs, params, act, rew, next_obs, failed)
-        self.add_batch(obs * self.sym_mask, params, -act, rew, next_obs * self.sym_mask, failed)
+        self.add_batch(
+            obs * self.sym_mask,
+            params * self.param_sym_mask,
+            -act,
+            rew,
+            next_obs * self.sym_mask,
+            failed,
+        )
 
     def sample(self, batch_size: int):
         idx = torch.randint(0, self.size, (batch_size,), device=self.device)
