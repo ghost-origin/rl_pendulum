@@ -1,0 +1,70 @@
+{
+  "rods": {
+    "1号杆": {
+      "L_mm": 57.0,
+      "sr_pct": 100.0,
+      "zeta_x": 1.002,
+      "mean_max_x_mm": 109.04,
+      "mean_ss_x_abs_mm": 95.14,
+      "mean_early_u_std": 1.381,
+      "mean_ss_u_std": 0.943,
+      "real_nom_ok": true,
+      "real_harsh_ok": true,
+      "real_nom_u_max": 8.78
+    },
+    "2号杆": {
+      "L_mm": 65.0,
+      "sr_pct": 100.0,
+      "zeta_x": 0.933,
+      "mean_max_x_mm": 99.32,
+      "mean_ss_x_abs_mm": 88.05,
+      "mean_early_u_std": 2.129,
+      "mean_ss_u_std": 0.736,
+      "real_nom_ok": true,
+      "real_harsh_ok": true,
+      "real_nom_u_max": 8.78
+    },
+    "3号杆": {
+      "L_mm": 89.0,
+      "sr_pct": 100.0,
+      "zeta_x": 0.675,
+      "mean_max_x_mm": 120.97,
+      "mean_ss_x_abs_mm": 108.73,
+      "mean_early_u_std": 2.134,
+      "mean_ss_u_std": 0.633,
+      "real_nom_ok": true,
+      "real_harsh_ok": true,
+      "real_nom_u_max": 8.78
+    },
+    "4号杆": {
+      "L_mm": 110.0,
+      "sr_pct": 88.0,
+      "zeta_x": 0.483,
+      "mean_max_x_mm": 125.91,
+      "mean_ss_x_abs_mm": 119.58,
+      "mean_early_u_std": 2.025,
+      "mean_ss_u_std": 0.555,
+      "real_nom_ok": true,
+      "real_harsh_ok": true,
+      "real_nom_u_max": 8.78
+    }
+  },
+  "_meta": {
+    "branch": "sac-sim2real-v3",
+    "actor_in_dim": 8,
+    "param_dim": 8,
+    "a_max": 10.0,
+    "max_steps": 500,
+    "rls_min_phi": 0.075,
+    "rls_lock_steps": 150,
+    "final_iter": 5000,
+    "best_iter": 3250,
+    "early_stopped": true,
+    "best_eval16_ret": 516.44,
+    "best_eval16_pass": 16,
+    "zeta_57": 1.002,
+    "zeta_110": 0.483,
+    "train_seconds": 604.87,
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU"
+  }
+}
