@@ -206,3 +206,33 @@ $$r_t = 2.0 - \operatorname{clip}(c_t,\ 0.0,\ 1.9)$$
 - 10 维残差 Actor 纯矩阵推理与 PyTorch 前向最大误差：**`2.384e-07`**；
 - 含 Base LQR 多项式增益调度与残差合成的完整控制律最大误差：**`2.384e-07`**，远优于 $10^{-5}$ 工程精度要求；
 - 导出函数体积仅 `59,140` 字节，不依赖任何 Deep Learning Toolbox 或 Control System Toolbox，可直接嵌入 `Pendulum.slx` 的 10 ms 离散控制器模块，并同步输出 `[acc, L_hat, u_base, u_res]` 四路信号便于示波器在线监控底座与残差贡献。
+
+
+---
+
+## 8. 前海格致实物闭环验证与 `Pure SAC Sim2Real v2` 同台实测对比
+
+### 8.1 `LQR-ResSAC` 实物 32.08 s 持续稳摆与控制量分解
+
+将 [Pendulum_LQR_ResSAC_R2017a.slx](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/Pendulum_LQR_ResSAC/Pendulum_LQR_ResSAC_R2017a.slx) 直接部署到前海格致便携型直线一级倒立摆实物平台，采样与控制周期由官方 `Start.mexw64` 多媒体硬件定时器严格锁定 `10 ms`，完整九通道日志保存于 [ControlLog_LQR_ResSAC.mat](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/data/LQR-ResSAC/ControlLog_LQR_ResSAC.mat)，并通过 [plot_hardware_experiments.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/plot_hardware_experiments.m) 完成真实时间轴重建与指标提取：
+
+- **连续稳摆时长**：手扶松开后一次性连续稳摆 **`32.08 s`**，全程无跌落，直至人工手动停止仿真。
+- **摆角与小车回中精度**：稳态段摆角均方根仅 **`0.0172 rad`**，折合 **`0.98°`**，最大摆角幅值 **`0.0817 rad`**；小车位移紧紧锁定在 **`20.3 ± 10.2 mm`**，全局最大行程 **`103.1 mm`**，不到导轨限位的一半。
+- **在线 `IBP-RLS` 杆长辨识**：手扶入区初期受外力瞬态影响，接管后在约 `1.0 s` 内快速收敛并全程稳定于中位值 **`74.63 mm`**，验证了实机环境下物理结构辨识器的鲁棒锁定能力。
+- **基底与残差协同机制**：稳态段 `LQR` 基底控制量 `u_base` 的 RMS 为 **`1.502 m/s^2`**，残差策略 `u_res` 的 RMS 为 **`0.974 m/s^2`**，幅值严格受限于 `±2.49 m/s^2`，占总稳态控制幅值贡献的 **`39.3%`**，在实机同步带摩擦与 20 ms 延迟条件下持续提供相位超前与抗死区补偿。
+
+![LQR-ResSAC 前海格致实物 32.08 s 闭环稳摆与控制量分解曲线](assets/real_hardware_lqr_ressac.png)
+
+### 8.2 实物同台三方案定量对比
+
+在同一台前海格致倒立摆硬件上，依次实测了旧版纯 SAC、[Pendulum_PureSAC_Sim2Real_v2_R2017a.slx](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/Pendulum_PureSAC_Sim2Real_v2/Pendulum_PureSAC_Sim2Real_v2_R2017a.slx) 与 `LQR-ResSAC`，汇总实机数据 [hardware_metrics_summary.csv](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/data/hardware_metrics_summary.csv) 如下：
+
+| 实机控制方案 | 连续稳摆时长 | 稳态摆角 RMS / 峰值 | 小车稳态位移 / 峰值 | 稳态控制标准差 $\sigma_u$ / 峰值 | 接管瞬间 $L_{\text{take}}$ | 实机工程评价 |
+| --- | :---: | :---: | :---: | :---: | :---: | --- |
+| 旧版纯 SAC | `0.69 s` | `0.1021 rad` / `0.2356 rad` | `-92.1 ± 45.6 mm` / `169.0 mm` | `11.789` / `14.84 m/s^2` | `169.68 mm` | 未建同步带与延迟模型，8 Hz 极限环跌落 |
+| `Pure SAC Sim2Real v2` | `8.91 s` | `0.0599 rad` / `0.2498 rad` | `17.5 ± 94.0 mm` / `149.8 mm` | **`1.725`** / **`9.26 m/s^2`** | **`75.00 mm`** | 零先验成功实机稳摆，控制输出最柔顺，末段慢漂触及侧限 |
+| **`LQR-ResSAC`** | **`32.08 s`** | **`0.0172 rad`** / **`0.0817 rad`** | **`20.3 ± 10.2 mm`** / **`103.1 mm`** | `2.358` / `15.00 m/s^2` | `200.00 mm` | **综合实机最优，摆角稳态误差低于 1°，小车紧锁中心无漂移** |
+
+![LQR-ResSAC 与 Pure SAC Sim2Real v2 前海格致实物同台对比曲线](assets/real_hardware_lqr_ressac_vs_pure_sac_v2.png)
+
+综合实机同台对比可见：经过同步带死区、Stribeck 摩擦、杆件柔度与 20 至 30 ms 时滞降阶建模后，纯从零 8 维 SAC 已成功突破 Sim2Real 鸿沟并在真实倒立摆上实现比 `LQR-ResSAC` 更柔顺的 `1.725 m/s^2` 低抖振控制；而 `LQR-ResSAC` 凭借解析基底提供的全局相位保底与残差摩擦补偿，在实机摆角精度、回中紧凑度与长时间无漂移稳摆方面仍然保持显著工程优势，两者共同验证了物理机理建模与强化学习结合的完整闭环价值。

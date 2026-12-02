@@ -169,3 +169,51 @@ MuJoCo 3D 可视化资产统一归档于 `assets/sac/` 目录，包含 1 号短�
 ## 8. 零工具箱 Simulink 导出与分支切换说明
 
 在 `sac` 分支中，通过 `export_simulink.py` 已将默认 `IBP-RLS` 与 7 维纯从零 SAC 策略网络导出为零依赖 MATLAB Function，30 组随机输入校验与 PyTorch 前向推理的最大绝对误差仅 **`3.815e-06`**，脚本体积 `55.0 KB`，可直接嵌入 `Pendulum.slx` 的 10 ms 控制器模块。如需运行纯从零 SAC 训练、Simulink 脚本或查看原始权重，执行 `git checkout sac` 即可无缝切换；当前 `LQR-ResSAC` 分支已将本报告与 [RL_倒立摆控制与参数辨识实验报告.md](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/RL_倒立摆控制与参数辨识实验报告.md) 及各自资产目录并列保存，便于直接对照审阅。
+
+
+---
+
+## 9. 实物 Sim2Real 鸿沟诊断、皮带动力学建模与 `Sim2Real v2` 实机闭环验证
+
+### 9.1 旧版纯 SAC 实机失稳机理诊断
+
+将上述原始 7 维纯 SAC 模型迁移至前海格致直线倒立摆实物平台 [Pendulum_PureSAC_R2017a.slx](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/Pendulum_PureSAC/Pendulum_PureSAC_R2017a.slx) 进行实测时，摆杆在手扶松开后仅维持 `0.69 s` 即进入约 8 Hz 的 `±14.84 m/s^2` 剧烈极限环振荡并触发 `|theta| > 0.25 rad` 保护停机，数据归档于 [ControlLog_PureSAC.mat](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/data/SAC/ControlLog_PureSAC.mat)。
+
+联合分析 `LQR-ResSAC` 实机稳态日志与旧版纯 SAC 失败日志，定位出三项核心 Sim2Real 失配：
+
+1. **手扶抬杆外力污染在线 `IBP-RLS`**：松手前摆角处于 `|theta| > 0.25 rad` 保护区，手部施加的外部支撑力矩破坏了自由倒立摆运动方程，使旧版 `IBP-RLS` 将等效杆长错误拉偏至 `169.68 mm`，导致纯 SAC 在接管瞬间读入分布外杆长特征。
+2. **实物同步带与伺服环节总相位滞后超出原训练域**：对实机闭环段执行离散辨识表明，真实伺服驱动与同步带系统等效为 `2 步即 20 ms` 纯时滞叠加一阶伺服惯性 `alpha = 0.70` 且执行器等效增益达 `1.15 至 1.35`，该模型对实测加速度的拟合优度 $R^2$ 达 `0.8855`，而旧版纯 SAC 仅在 `10 ms` 延迟与 `[0.90, 1.10]` 增益下训练。
+3. **无动作平滑约束与同步带非线性缺失**：旧版纯 SAC 允许 `±15 m/s^2` 近似双值切换，在实物同步带换向死区、Stribeck 静动摩擦和杆件挠性微振耦合下迅速激发高频极限环。
+
+### 9.2 `Sim2Real v2` 物理降阶建模与 8 维延迟感知纯 SAC 设计
+
+在不覆写任何旧版权重、数据与 Simulink 工程的前提下，在独立分支 `sac-sim2real-v2` 中构建了面向真实同步带平台的降阶物理环境 [vec_env_pure_sac_sim2real_v2.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/gpu_infra/vec_env_pure_sac_sim2real_v2.py) 与纯从零训练脚本 [train_sac_sim2real_v2.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/SAC/train_sac_sim2real_v2.py)：
+
+1. **同步带传动与杆件柔度降阶域随机化**：综合覆盖 1 至 3 步离散延迟、伺服一阶惯性 `alpha_a in [0.50, 0.90]`、同步带换向死区 `u_dz in [0.0, 0.35] m/s^2`、Stribeck 静摩擦峰值 `fc in [0.0, 0.45] m/s^2`、粘性阻尼 `bx in [0.0, 2.5] 1/s`、皮带张紧与导轨倾斜偏置 `u_bias in [-0.22, +0.22] m/s^2`、执行器增益 `[0.85, 1.35]`、杆件柔度系数 `k_rod in [0.92, 1.08]`、铰链阻尼 `b_th in [0.0, 0.035] 1/s` 以及随加加速度耦合的微振动观测噪声。
+2. **去除人为双低通滤波并扩展为 8 维延迟感知 Actor**：第一轮过渡实验表明，在 20 至 30 ms 真实时滞外再人为串联速度与动作双重低通滤波会叠加约 20 ms 额外相位滞后，压缩短杆相位裕度并使训练停滞于 `4/16`。因此 v2 彻底移除人为双低通，改由奖励项 `0.12 * da^2` 与 `a_max = 10.0 m/s^2` 自然塑形平滑输出，并在 Actor 观测中显式拼接两拍历史动作构成 8 维向量 `[obs6, clipped_invL_rls, prev_a2 / a_max]`，同时在 `GpuReplayBuffer` 中按 `SYM_MASK_8D` 与 `param_sym_mask` 实施 $Z_2$ 镜像增强。
+3. **保护区冷启动清零与零延迟接管**：导出脚本 [export_sac_sim2real_v2_simulink.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/SAC/export_sac_sim2real_v2_simulink.py) 生成 [rl_controller_pure_sac_sim2real_v2.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/Pendulum_PureSAC_Sim2Real_v2/rl_controller_pure_sac_sim2real_v2.m)，PyTorch 与纯矩阵前向最大误差为 `1.907e-06`。当 `|theta| > 0.25 rad` 时强制锁定 `acc = 0` 并持续复位 `IBP-RLS` 与历史动作，确保松手入区瞬间以干净的 `75.00 mm` 初值零延迟接管。
+
+![Sim2Real v2 纯从零 8-D SAC 训练回报与辨识收敛曲线](assets/sac_sim2real_v2/training_curve_sim2real_v2.png)
+
+![Sim2Real v2 纯从零 8-D SAC 在同步带死区与延迟下的四杆仿真曲线](assets/sac_sim2real_v2/multi_rod_eval_sim2real_v2.png)
+
+### 9.3 MATLAB 离线校验与前海格致实物闭环结果
+
+在 RTX 4060 上训练至第 `3,000` 轮即达成实机皮带动力学 16 工况全通过 `16/16`，最佳评估回报 `410.61`，并于第 `4,500` 轮自动早停。通过 [build_sac_sim2real_v2_model.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/build_sac_sim2real_v2_model.m) 构建独立硬件工程 [Pendulum_PureSAC_Sim2Real_v2_R2017a.slx](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/Pendulum_PureSAC_Sim2Real_v2/Pendulum_PureSAC_Sim2Real_v2_R2017a.slx)，并在 [verify_sac_sim2real_v2.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/verify_sac_sim2real_v2.m) 中完成四杆标称手扶接入与 30 ms 严苛工况全部 `8/8` 离线闭环校验，接管瞬间 `L_hat` 严格锁定 `75.00 mm`，四杆终态辨识分别为 `57.07`、`65.00`、`88.49` 与 `109.57 mm`。
+
+随后直接将 `Pendulum_PureSAC_Sim2Real_v2_R2017a.slx` 部署到前海格致直线倒立摆实物平台实测，纯从零 8-D SAC 在无任何 LQR、PD 或线性先验条件下成功实现实物闭环稳摆，数据自动归档于 [ControlLog_PureSAC_Sim2Real_v2.mat](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/data/SAC_Sim2Real_v2/ControlLog_PureSAC_Sim2Real_v2.mat)，并由 [plot_hardware_experiments.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/plot_hardware_experiments.m) 统一汇总如下：
+
+| 实物测试版本 | 连续稳摆时长 | 稳态摆角 RMS / 峰值 | 小车位移均值与标准差 / 峰值 | 稳态控制标准差 $\sigma_u$ / 峰值 | 接管瞬间辨识 $L_{\text{take}}$ | 实物表现总结 |
+| --- | :---: | :---: | :---: | :---: | :---: | --- |
+| 旧版纯 SAC | `0.69 s` | `0.1021 rad` / `0.2356 rad` | `-92.1 ± 45.6 mm` / `169.0 mm` | `11.789` / `14.84 m/s^2` | `169.68 mm` | 8 Hz 满幅极限环抖振后触发保护停机 |
+| **`Pure SAC Sim2Real v2`** | **`8.91 s`** | **`0.0599 rad` / `0.2498 rad`** | **`17.5 ± 94.0 mm` / `149.8 mm`** | **`1.725` / `9.26 m/s^2`** | **`75.00 mm`** | **无先验平滑稳摆，控制抖振降低 6.8 倍，可抗中间扰动恢复** |
+
+![Pure SAC Sim2Real v2 前海格致实物闭环稳摆曲线](assets/sac_sim2real_v2/real_hardware_pure_sac_v2.png)
+
+![旧版纯 SAC 与 Pure SAC Sim2Real v2 实机闭环头对头对比](assets/sac_sim2real_v2/real_hardware_sac_v1_vs_v2.png)
+
+由实机曲线可以观察到三点关键结论：
+
+1. **彻底消除 8 Hz 极限环并实现实物零先验稳摆**：`Pure SAC Sim2Real v2` 将实物稳态控制标准差从旧版的 `11.789 m/s^2` 压低至 `1.725 m/s^2`，峰值加速度由 `14.84` 降至 `9.26 m/s^2`，并在实物测试中承受中途小幅扰动后仍平滑恢复竖直平衡。
+2. **保护区清零机制完全生效**：接管瞬间 `L_hat` 严格保持 `75.00 mm`，未再出现手扶外力拉偏至 `169.7 mm` 的现象；在后段超平滑控制期间，由于控制激励较弱叠加实物同步带摩擦，`IBP-RLS` 出现向长杆方向的缓漂，但得益于输入限幅 `invL_norm in [-0.8, 1.4]`，8-D 策略依然维持稳定闭环。
+3. **小车慢漂与后续改进方向**：实测末段小车在 `t = 8.1 s` 附近因缓慢低频偏移触及 `-150 mm` 侧向边界导致停机，这与离线仿真中长杆低频回中阻尼偏弱的现象高度一致。后续如需进一步延长纯 SAC 实机连续稳摆时长，可在新分支中适度增大位移与速度回中权重，并提高 `IBP-RLS` 激励门限 `min_phi` 以抑制弱激励下的慢漂。
