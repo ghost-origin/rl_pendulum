@@ -187,7 +187,7 @@ MuJoCo 3D 可视化资产统一归档于 `assets/sac/` 目录，包含 1 号短�
 
 ### 9.2 `Sim2Real v2` 物理降阶建模与 8 维延迟感知纯 SAC 设计
 
-在不覆写任何旧版权重、数据与 Simulink 工程的前提下，在独立分支 `sac-sim2real-v2` 中构建了面向真实同步带平台的降阶物理环境 [vec_env_pure_sac_sim2real_v2.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/gpu_infra/vec_env_pure_sac_sim2real_v2.py) 与纯从零训练脚本 [train_sac_sim2real_v2.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/SAC/train_sac_sim2real_v2.py)：
+在不覆写任何旧版权重、数据与 Simulink 工程的前提下，在独立分支 `sac-sim2real-v2` 中构建了面向真实同步带平台的降0阶物理环境 [vec_env_pure_sac_sim2real_v2.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/gpu_infra/vec_env_pure_sac_sim2real_v2.py) 与纯从零训练脚本 [train_sac_sim2real_v2.py](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/SAC/train_sac_sim2real_v2.py)：
 
 1. **同步带传动与杆件柔度降阶域随机化**：综合覆盖 1 至 3 步离散延迟、伺服一阶惯性 `alpha_a in [0.50, 0.90]`、同步带换向死区 `u_dz in [0.0, 0.35] m/s^2`、Stribeck 静摩擦峰值 `fc in [0.0, 0.45] m/s^2`、粘性阻尼 `bx in [0.0, 2.5] 1/s`、皮带张紧与导轨倾斜偏置 `u_bias in [-0.22, +0.22] m/s^2`、执行器增益 `[0.85, 1.35]`、杆件柔度系数 `k_rod in [0.92, 1.08]`、铰链阻尼 `b_th in [0.0, 0.035] 1/s` 以及随加加速度耦合的微振动观测噪声。
 2. **去除人为双低通滤波并扩展为 8 维延迟感知 Actor**：第一轮过渡实验表明，在 20 至 30 ms 真实时滞外再人为串联速度与动作双重低通滤波会叠加约 20 ms 额外相位滞后，压缩短杆相位裕度并使训练停滞于 `4/16`。因此 v2 彻底移除人为双低通，改由奖励项 `0.12 * da^2` 与 `a_max = 10.0 m/s^2` 自然塑形平滑输出，并在 Actor 观测中显式拼接两拍历史动作构成 8 维向量 `[obs6, clipped_invL_rls, prev_a2 / a_max]`，同时在 `GpuReplayBuffer` 中按 `SYM_MASK_8D` 与 `param_sym_mask` 实施 $Z_2$ 镜像增强。
@@ -217,3 +217,33 @@ MuJoCo 3D 可视化资产统一归档于 `assets/sac/` 目录，包含 1 号短�
 1. **彻底消除 8 Hz 极限环并实现实物零先验稳摆**：`Pure SAC Sim2Real v2` 将实物稳态控制标准差从旧版的 `11.789 m/s^2` 压低至 `1.725 m/s^2`，峰值加速度由 `14.84` 降至 `9.26 m/s^2`，并在实物测试中承受中途小幅扰动后仍平滑恢复竖直平衡。
 2. **保护区清零机制完全生效**：接管瞬间 `L_hat` 严格保持 `75.00 mm`，未再出现手扶外力拉偏至 `169.7 mm` 的现象；在后段超平滑控制期间，由于控制激励较弱叠加实物同步带摩擦，`IBP-RLS` 出现向长杆方向的缓漂，但得益于输入限幅 `invL_norm in [-0.8, 1.4]`，8-D 策略依然维持稳定闭环。
 3. **小车慢漂与后续改进方向**：实测末段小车在 `t = 8.1 s` 附近因缓慢低频偏移触及 `-150 mm` 侧向边界导致停机，这与离线仿真中长杆低频回中阻尼偏弱的现象高度一致。后续如需进一步延长纯 SAC 实机连续稳摆时长，可在新分支中适度增大位移与速度回中权重，并提高 `IBP-RLS` 激励门限 `min_phi` 以抑制弱激励下的慢漂。
+
+
+---
+
+## 10. `Sim2Real v3` 防漂移强阻尼改进与多杆实物测试总结
+
+### 10.1 针对 v2 实测长杆慢摆与弱激励漂移的精准迭代
+
+基于 v2 实机数据与平衡点局部 Jacobian 分析，v2 长杆持续左右慢摆的根源在于两项叠加问题：一是长杆区域小车速度阻尼偏弱，4 号杆等效阻尼比仅 `0.158`；二是弱激励下 `IBP-RLS` 受摩擦噪声衰减偏置影响向 `175~200 mm` 慢漂。为此在独立分支 `sac-sim2real-v3` 中完成三项针对性改进并同步为 Simulink 工程加入兼容 R2017a 的 `StopFcn` 按时间戳自动归档回调：
+
+1. **防漂移 `IBP-RLS` 锁存**：将激励门限 `min_phi` 由 `0.025` 提至 `0.075`，仅在接管前 `1.5 s` 强激励窗口及大幅扰动时更新，并将物理杆长辨识区间收紧为 `45.5~133.3 mm`，同时在训练观测中注入 `±0.08` 辨识偏置增强策略鲁棒性。
+2. **补足长杆小车阻尼**：将单回合时长拉长至 `5.0 s`，将小车速度阻尼权重 `xd^2` 提高 3.1 倍至 `1.00`，并把早停下限推迟至余弦退火段。v3 训练在 `128k` 步率先达成实机皮带 16 工况全通过并连续 10 次稳定保持 `16/16`，3 号与 4 号长杆等效阻尼比分别提升至 `0.675` 与 `0.483`。
+
+![Sim2Real v2 与 v3 纯从零 8-D SAC 训练过程与阻尼比四宫格对比](assets/sac_sim2real_v3/training_comparison_v2_vs_v3.png)
+
+### 10.2 前海格致实物多杆实测结果与 1 号最短杆边界诊断
+
+使用 [Pendulum_PureSAC_Sim2Real_v3_R2017a.slx](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/Pendulum_PureSAC_Sim2Real_v3/Pendulum_PureSAC_Sim2Real_v3_R2017a.slx) 在更换灵敏度正常的实验箱后，连续采集并自动归档了 17 组实机日志于 [runs](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/data/SAC_Sim2Real_v3/runs)，由 [plot_v3_multi_rod_hardware.m](file:///C:/Users/77665/Desktop/learning_notes/source_material/自动控制综合实验2/rl_pendulum_demo/src/simulink/plot_v3_multi_rod_hardware.m) 汇总代表工况如下：
+
+| 摆杆工况与归档时间戳 | 连续稳摆时长 | 稳态摆角 RMS | 小车位移 `mean ± std` | 初期 / 稳态控制 `u_std` | 锁存杆长 `L_end` | 实机表现 |
+| --- | :---: | :---: | :---: | :---: | :---: | --- |
+| 4 号长杆稳态 `163111` | **`23.68 s`** | **`0.44°`** | `-56.6 ± 9.9 mm` | `1.01 / 0.22 m/s^2` | `126.7 mm` | 极柔顺稳摆，摆角精度优于 `LQR-ResSAC` |
+| 4 号长杆抗扰动 `163338` | **`26.10 s`** | **`1.41°`** | `-101.0 ± 27.6 mm` | `1.58 / 0.49 m/s^2` | `127.6 mm` | 承受多次人为拨动后均平滑恢复平衡 |
+| 3 号中长杆 `162547` | **`32.65 s`** | **`1.00°`** | `-18.1 ± 15.0 mm` | `3.40 / 1.67 m/s^2` | `89.1 mm` | 长时间零漂移稳摆，辨识精准锁定 |
+| 2 号短杆 `163012` | **`26.25 s`** | **`2.17°`** | `-17.9 ± 16.5 mm` | `5.99 / 2.07 m/s^2` | `55.6 mm` | 前 4 s 经 `10.86 Hz` 激烈调整后衰减收敛 |
+| 1 号最短杆 `163149` | `0.64 s` | `8.00°` | 急速发散 | `5.44 / 4.25 m/s^2` | `47.8 mm` | 实测等效杆长 `44.9 mm` 跌出 `50 mm` 训练下限，触发 `12.5 Hz` 共振 |
+
+![Pure SAC Sim2Real v3 前海格致实物多杆稳摆、抗扰动与 1 号杆诊断总览](assets/sac_sim2real_v3/real_hardware_v3_multi_rod.png)
+
+实机多杆测试全面验证了 `Sim2Real v3` 的改进成效：2 号、3 号与 4 号杆全部实现 `23.7~32.7 s` 无漂移连续稳摆，4 号长杆稳态摆角低至 `0.44°` 且具备可靠的人为抗扰动恢复能力，防漂移 `IBP-RLS` 彻底消除了 v2 中杆长向 `200 mm` 缓漂的问题。同时实测也精准揭示了 1 号最短杆尚未稳住的物理原因：其真实等效杆长为 `44.9~46.6 mm` 且新箱子执行器增益达 `1.23~1.36`，跌出 v3 的 `50 mm` 训练下限并在 `12.5 Hz` 处触发相位反转共振，为后续若需扩展短杆域至 `38 mm` 与 `1.50` 增益提供了明确的量化依据。
