@@ -3,5 +3,8 @@ __pycache__/
 slprj/
 *.slxc
 *.autosave
+*.r2017a
 *.pyo
 .DS_Store
+~$*
+实验报告参考.docx
