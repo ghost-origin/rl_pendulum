@@ -1,10 +1,39 @@
+# Python & PyTorch
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+wandb/
+runs/
+tensorboard/
+
+# MATLAB & Simulink build caches and auto-backups
 slprj/
+sfprj/
+*_ert_rtw/
+*_grt_rtw/
 *.slxc
 *.autosave
-*.r2017a
-*.pyo
+*.asv
+*.m~
+*.r201*
+*.r202*
+
+# OS, Office locks, IDE & temporary files
 .DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.tmp
+*.bak
+*.log
 ~$*
+
+# Non-code course reference template
 实验报告参考.docx
